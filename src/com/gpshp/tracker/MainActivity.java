@@ -341,6 +341,11 @@ public class MainActivity extends Activity {
         RawLogger.init(this);
         SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
         sanitizeHrBinding(sp);
+        // 老用户升级：已有记录 / 设置时直接标记引导完成，不重复弹新手引导
+        if (!sp.getBoolean("onboarding_done", false)
+                && (sp.contains("session_id") || sp.contains("last_file") || sp.contains("account_name"))) {
+            sp.edit().putBoolean("onboarding_done", true).apply();
+        }
         loadedData.accountName = sp.getString("account_name", "GPSHP 用户");
         loadedData.accountId = sp.getString("account_id", "");
 
@@ -2131,7 +2136,10 @@ public class MainActivity extends Activity {
         tvStatus.setText("存储位置：" + TrackStore.locationDescription(this));
         tracking = isServiceRunning();
         setTracking(tracking);
-        ensurePermissions();
+        // 新手引导未完成时不主动弹系统权限框，由引导第 2 屏或「开始记录」按钮触发
+        if (getSharedPreferences(PREF, MODE_PRIVATE).getBoolean("onboarding_done", false)) {
+            ensurePermissions();
+        }
         autoTileHandler.removeCallbacks(autoTileTick);
         autoTileHandler.postDelayed(autoTileTick, 900);
     }
