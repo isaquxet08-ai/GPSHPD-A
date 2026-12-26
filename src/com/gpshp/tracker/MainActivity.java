@@ -19,7 +19,10 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Settings;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -53,6 +56,7 @@ public class MainActivity extends Activity {
     private static final int REQ_BLE_PERMS = 104;
     private static final int REQ_GPX_IMPORT = 105;
     private static final int REQ_RESTORE_ZIP = 106;
+    private static final int REQ_NEARBY_PERMS = 107;
     /** 桌面长按图标快捷方式「开始记录」的启动 action。 */
     public static final String ACTION_START_RECORD = "com.gpshp.tracker.action.START_RECORD";
 
@@ -64,6 +68,32 @@ public class MainActivity extends Activity {
     private LinearLayout rowAdvancedAccount, rowAdvancedTools;
     private final ArrayList<Button> allButtons = new ArrayList<>();
     private final ArrayList<LinearLayout> allRows = new ArrayList<>();
+    // v1.9.1 实验性功能：主界面入口与底部浮层面板
+    private FrameLayout rootHost;
+    private LinearLayout rowExperimental;
+    private Button btnExperimental;
+    private LinearLayout nearbyPanel;
+    private TextView tvNearbyIntro, tvNearbyMy, tvNearbyStatus, tvNearbyTitle, tvNearbyPeers;
+    private Button btnNearbyToggle, btnNearbyRadius;
+    private NearbyRadio nearbyRadio;
+    private boolean nearbyBroadcasting = false;
+    private boolean nearbyPanelShowing = false;
+    private int nearbyRadiusM = NearbyRadio.DEFAULT_RADIUS_M;
+    /** 权限回调后的动作：0=无 1=打开实验面板 2=开启广播。 */
+    private int pendingNearbyAction = 0;
+    private byte[] lastNearbySentPayload;
+    private long lastNearbySentAtMs = 0L;
+    private final android.os.Handler nearbyHandler = new android.os.Handler();
+    private final Runnable nearbyTick = new Runnable() {
+        @Override public void run() {
+            try {
+                updateNearbyTick();
+            } catch (Throwable t) {
+                RawLogger.error(MainActivity.this, "NEARBY_TICK", t);
+            }
+            if (nearbyPanelShowing) nearbyHandler.postDelayed(this, 1000);
+        }
+    };
     // v1.9.0 定位异常提示：长时间收不到定位时更新地图提示
     private long lastLocationWall = 0L;
     private long trackStartWall = 0L;
@@ -363,7 +393,11 @@ public class MainActivity extends Activity {
                 return insets;
             }
         });
-        setContentView(root);
+        // v1.9.1 用 FrameLayout 包一层，让「实验性功能」底部面板浮在地图下方而不挤压布局
+        FrameLayout host = new FrameLayout(this);
+        rootHost = host;
+        host.addView(root, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
+        setContentView(host);
 
         // 顶部标题栏
         LinearLayout header = new LinearLayout(this);
@@ -467,6 +501,11 @@ public class MainActivity extends Activity {
         panel.addView(row(new Button[]{
                 btnPause, btnLap, btnMore, btnReplay
         }, new float[]{1.1f, 0.8f, 1f, 0.8f}));
+        // v1.9.1 实验性功能入口：默认隐藏，在「更多功能 → 实验性功能」开启后才出现在功能栏
+        btnExperimental = button("实验性功能", false);
+        rowExperimental = row(new Button[]{btnExperimental}, new float[]{1f});
+        rowExperimental.setVisibility(View.GONE);
+        panel.addView(rowExperimental);
         root.addView(panel, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
         btnRecord.setOnClickListener(new View.OnClickListener() {
@@ -589,6 +628,7 @@ public class MainActivity extends Activity {
         }
         applyTheme();
         applySimpleMode();
+        applyExperimentalEntry();
         handleStartIntent(getIntent());
         if (needOnboard) {
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
@@ -674,6 +714,10 @@ public class MainActivity extends Activity {
                 } else if ("传感器".equals(t)) {
                     b.setOnClickListener(new View.OnClickListener() {
                         @Override public void onClick(View v) { showSensorPanel(); }
+                    });
+                } else if ("实验性功能".equals(t)) {
+                    b.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) { toggleNearbyPanel(); }
                     });
                 }
             } else if (v instanceof ViewGroup) {
@@ -1749,6 +1793,20 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "未授予蓝牙权限，无法扫描心率设备（Android 12+ 需「附近的设备」）",
                         Toast.LENGTH_LONG).show();
             }
+        } else if (req == REQ_NEARBY_PERMS) {
+            boolean ok = results != null && results.length > 0;
+            if (results != null) for (int r : results) if (r != PackageManager.PERMISSION_GRANTED) ok = false;
+            int act = pendingNearbyAction;
+            pendingNearbyAction = 0;
+            if (!ok) {
+                Toast.makeText(this, "未授予「附近的设备」权限，无法广播或发现周围设备",
+                        Toast.LENGTH_LONG).show();
+            } else if (act == 1) {
+                showNearbyPanel();
+            } else if (act == 2) {
+                if (!nearbyPanelShowing) showNearbyPanel();
+                enableNearbyBroadcast();
+            }
         }
     }
 
@@ -1777,6 +1835,14 @@ public class MainActivity extends Activity {
     private void applyTheme() {
         boolean night = isNightPref();
         TileMapView.setNightMode(night);
+        // 主题变化时移除旧实验面板，下次打开按新配色重建（同时停止广播）
+        if (nearbyPanel != null) {
+            if (nearbyPanelShowing) hideNearbyPanel();
+            if (rootHost != null) rootHost.removeView(nearbyPanel);
+            nearbyPanel = null;
+            tvNearbyIntro = tvNearbyMy = tvNearbyStatus = tvNearbyTitle = tvNearbyPeers = null;
+            btnNearbyToggle = btnNearbyRadius = null;
+        }
         if (rootLayout != null) {
             rootLayout.setBackgroundColor(Color.parseColor(night ? "#121212" : "#F5F5F5"));
         }
@@ -2131,6 +2197,364 @@ public class MainActivity extends Activity {
         return new String(bos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
     }
 
+    // ===================== v1.9.1 实验性功能：向周围广播自己 =====================
+
+    private boolean isExperimentalEnabled() {
+        return getSharedPreferences(PREF, MODE_PRIVATE).getBoolean("experimental_enabled", false);
+    }
+
+    /** 实验性功能开关控制主界面功能栏入口的显示/隐藏（默认关闭、入口隐藏）。 */
+    private void applyExperimentalEntry() {
+        if (rowExperimental != null) {
+            rowExperimental.setVisibility(isExperimentalEnabled() ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void toggleNearbyPanel() {
+        if (nearbyPanelShowing) {
+            hideNearbyPanel();
+            return;
+        }
+        if (!NearbyRadio.hasPermissions(this)) {
+            pendingNearbyAction = 1;
+            requestPermissions(NearbyRadio.requiredPermissions(), REQ_NEARBY_PERMS);
+            return;
+        }
+        showNearbyPanel();
+    }
+
+    private Button nearbySmallButton(String text, boolean night) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        b.setTextColor(Color.parseColor(night ? "#E0E0E0" : "#424242"));
+        b.setBackgroundColor(Color.parseColor(night ? "#2C2C2C" : "#FFFFFF"));
+        b.setPadding(dp(6), 0, dp(6), 0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        return b;
+    }
+
+    private void showNearbyPanel() {
+        if (rootHost == null || nearbyPanelShowing) return;
+        if (nearbyPanel == null) buildNearbyPanel();
+        nearbyPanelShowing = true;
+        nearbyPanel.setVisibility(View.VISIBLE);
+        if (nearbyRadio == null) nearbyRadio = new NearbyRadio(this);
+        SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        nearbyRadiusM = NearbyRadio.nearestRadius(sp.getInt("nearby_radius_m", NearbyRadio.DEFAULT_RADIUS_M));
+        nearbyBroadcasting = false;
+        lastNearbySentPayload = null;
+        lastNearbySentAtMs = 0L;
+        if (btnNearbyRadius != null) btnNearbyRadius.setText("范围：" + nearbyRadiusM + " 米");
+        String scanErr = nearbyRadio.startScan();
+        if (scanErr != null && tvNearbyPeers != null) tvNearbyPeers.setText("扫描未启动：" + scanErr);
+        nearbyHandler.removeCallbacks(nearbyTick);
+        nearbyHandler.post(nearbyTick);
+        refreshNearbyUi();
+    }
+
+    private void buildNearbyPanel() {
+        final boolean night = isNightPref();
+        LinearLayout box = new LinearLayout(this);
+        nearbyPanel = box;
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.parseColor(night ? "#1E1E1E" : "#F7F7F7"));
+        box.setPadding(dp(12), dp(8), dp(12), dp(10));
+        box.setClickable(true);
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText("实验性功能 · 向周围广播");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(Color.parseColor(night ? "#FFFFFF" : "#212121"));
+        top.addView(title, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
+        Button close = nearbySmallButton("收起", night);
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { hideNearbyPanel(); }
+        });
+        top.addView(close, new LinearLayout.LayoutParams(dp(60), dp(34)));
+        box.addView(top);
+
+        tvNearbyIntro = new TextView(this);
+        tvNearbyIntro.setText("纯离线蓝牙广播（无服务器、不联网）：把昵称、最近位置、运动状态和范围发出去。"
+                + "附近同样打开本页的 GPSHP 设备会在地图上用彩色箭头 + 名字显示你（每台设备一种颜色）。\n"
+                + "默认关闭；离开本页或切到后台会自动停止。");
+        tvNearbyIntro.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+        tvNearbyIntro.setTextColor(Color.parseColor(night ? "#BDBDBD" : "#616161"));
+        box.addView(tvNearbyIntro);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnNearbyToggle = nearbySmallButton("向周围广播：已关闭", night);
+        btnNearbyToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btnNearbyToggle.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleNearbyBroadcast(); }
+        });
+        btnNearbyRadius = nearbySmallButton("范围：" + nearbyRadiusM + " 米", night);
+        btnNearbyRadius.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btnNearbyRadius.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { pickNearbyRadius(); }
+        });
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(42), 1.3f);
+        lp1.setMargins(0, dp(6), dp(6), dp(2));
+        btnRow.addView(btnNearbyToggle, lp1);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        lp2.setMargins(0, dp(6), 0, dp(2));
+        btnRow.addView(btnNearbyRadius, lp2);
+        box.addView(btnRow);
+
+        tvNearbyMy = new TextView(this);
+        tvNearbyMy.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+        tvNearbyMy.setTextColor(Color.parseColor(night ? "#E0E0E0" : "#424242"));
+        box.addView(tvNearbyMy);
+
+        tvNearbyStatus = new TextView(this);
+        tvNearbyStatus.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+        tvNearbyStatus.setTextColor(Color.parseColor(night ? "#FFB74D" : "#8D4E00"));
+        box.addView(tvNearbyStatus);
+
+        tvNearbyTitle = new TextView(this);
+        tvNearbyTitle.setText("周围的 GPSHP 设备（扫描中…）");
+        tvNearbyTitle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+        tvNearbyTitle.setTypeface(null, Typeface.BOLD);
+        tvNearbyTitle.setTextColor(Color.parseColor(night ? "#FFFFFF" : "#212121"));
+        tvNearbyTitle.setPadding(0, dp(4), 0, 0);
+        box.addView(tvNearbyTitle);
+
+        tvNearbyPeers = new TextView(this);
+        tvNearbyPeers.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+        tvNearbyPeers.setTextColor(Color.parseColor(night ? "#E0E0E0" : "#424242"));
+        tvNearbyPeers.setLineSpacing(0f, 1.15f);
+        tvNearbyPeers.setText("正在扫描…");
+        ScrollView sc = new ScrollView(this);
+        sc.addView(tvNearbyPeers, new ScrollView.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        box.addView(sc, new LinearLayout.LayoutParams(MATCH_PARENT, dp(92)));
+
+        box.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                v.setPadding(dp(12), dp(8), dp(12), dp(10) + insets.getSystemWindowInsetBottom());
+                return insets;
+            }
+        });
+        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+        flp.gravity = Gravity.BOTTOM;
+        rootHost.addView(box, flp);
+    }
+
+    private void hideNearbyPanel() {
+        stopNearbySession();
+        nearbyPanelShowing = false;
+        if (nearbyPanel != null) nearbyPanel.setVisibility(View.GONE);
+    }
+
+    private void stopNearbySession() {
+        nearbyHandler.removeCallbacks(nearbyTick);
+        nearbyBroadcasting = false;
+        lastNearbySentPayload = null;
+        lastNearbySentAtMs = 0L;
+        if (nearbyRadio != null) {
+            try { nearbyRadio.stopBroadcast(); } catch (Throwable ignored) { }
+            try { nearbyRadio.stopScan(); } catch (Throwable ignored) { }
+        }
+        if (mapView != null) mapView.clearNearbyArrows();
+        if (btnNearbyToggle != null) btnNearbyToggle.setText("向周围广播：已关闭（点击开启）");
+    }
+
+    private void toggleNearbyBroadcast() {
+        if (nearbyBroadcasting) {
+            nearbyBroadcasting = false;
+            lastNearbySentPayload = null;
+            lastNearbySentAtMs = 0L;
+            if (nearbyRadio != null) nearbyRadio.stopBroadcast();
+            refreshNearbyUi();
+            Toast.makeText(this, "已停止向周围广播", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!NearbyRadio.hasPermissions(this)) {
+            pendingNearbyAction = 2;
+            requestPermissions(NearbyRadio.requiredPermissions(), REQ_NEARBY_PERMS);
+            return;
+        }
+        enableNearbyBroadcast();
+    }
+
+    private void enableNearbyBroadcast() {
+        if (nearbyRadio == null) nearbyRadio = new NearbyRadio(this);
+        byte[] payload = currentNearbyPayload();
+        String err = nearbyRadio.startBroadcast(payload, nearbyRadiusM);
+        if (err != null) {
+            nearbyBroadcasting = false;
+            Toast.makeText(this, err, Toast.LENGTH_LONG).show();
+            refreshNearbyUi();
+            return;
+        }
+        nearbyBroadcasting = true;
+        lastNearbySentPayload = payload;
+        lastNearbySentAtMs = System.currentTimeMillis();
+        RawLogger.write(this, "EVENT", "NEARBY_BROADCAST_ON|radius=" + nearbyRadiusM);
+        refreshNearbyUi();
+        Toast.makeText(this, "已开始向周围广播（半径 " + nearbyRadiusM + " 米，仅本页前台生效）",
+                Toast.LENGTH_LONG).show();
+    }
+
+    private void pickNearbyRadius() {
+        final int[] levels = NearbyRadio.RADIUS_LEVELS;
+        String[] labels = new String[levels.length];
+        for (int i = 0; i < levels.length; i++) {
+            labels[i] = levels[i] + " 米" + (levels[i] == NearbyRadio.DEFAULT_RADIUS_M ? "（默认）" : "");
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("广播范围半径")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        nearbyRadiusM = levels[which];
+                        getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                                .putInt("nearby_radius_m", nearbyRadiusM).apply();
+                        if (btnNearbyRadius != null) btnNearbyRadius.setText("范围：" + nearbyRadiusM + " 米");
+                        Toast.makeText(MainActivity.this, "广播半径已设为 " + nearbyRadiusM
+                                + " 米" + (nearbyBroadcasting ? "（几秒内自动生效）" : ""),
+                                Toast.LENGTH_SHORT).show();
+                        refreshNearbyUi();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private byte[] currentNearbyPayload() {
+        SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        String name = loadedData.accountName;
+        if (name == null || name.trim().isEmpty()) name = sp.getString("account_name", "GPSHP 用户");
+        double[] loc = myRecentLocation();
+        double lat = loc[0], lon = loc[1];
+        boolean hasLoc = TileMapView.isValidGeo(lat, lon);
+        if (!hasLoc && loadedData.points != null && !loadedData.points.isEmpty()) {
+            TrackPoint p = loadedData.points.get(loadedData.points.size() - 1);
+            if (TileMapView.isValidGeo(p.lat, p.lon)) {
+                lat = p.lat;
+                lon = p.lon;
+                hasLoc = true;
+            }
+        }
+        int state = NearbyRadio.stateCode(tracking, paused);
+        boolean hasBearing = tracking;
+        return NearbyRadio.buildPayload(name, state, hasLoc, lat, lon,
+                nearbyRadiusM, hasBearing, NearbyRadio.clampBearing(lastBearing));
+    }
+
+    /** 本机最近一次定位（与地图冷启动中心共用 gpshp_state 的 last_fix_lat/lon）。 */
+    private double[] myRecentLocation() {
+        double lat = Double.NaN, lon = Double.NaN;
+        try {
+            SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+            lat = Double.parseDouble(sp.getString("last_fix_lat", ""));
+            lon = Double.parseDouble(sp.getString("last_fix_lon", ""));
+        } catch (Throwable ignored) { }
+        return new double[]{lat, lon};
+    }
+
+    private void refreshNearbyUi() {
+        if (nearbyPanel == null || btnNearbyToggle == null) return;
+        boolean night = isNightPref();
+        btnNearbyToggle.setText(nearbyBroadcasting
+                ? "向周围广播：已开启（点击关闭）" : "向周围广播：已关闭（点击开启）");
+        btnNearbyToggle.setTextColor(nearbyBroadcasting ? Color.WHITE
+                : Color.parseColor(night ? "#E0E0E0" : "#424242"));
+        btnNearbyToggle.setBackgroundColor(nearbyBroadcasting ? Color.parseColor("#2E7D32")
+                : Color.parseColor(night ? "#2C2C2C" : "#FFFFFF"));
+        btnNearbyRadius.setText("范围：" + nearbyRadiusM + " 米");
+        SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        String name = loadedData.accountName;
+        if (name == null || name.trim().isEmpty()) name = sp.getString("account_name", "GPSHP 用户");
+        double[] loc = myRecentLocation();
+        boolean hasLoc = TileMapView.isValidGeo(loc[0], loc[1]);
+        String locText = hasLoc
+                ? String.format(java.util.Locale.US, "%.5f, %.5f", loc[0], loc[1]) : "暂无最近定位";
+        if (tvNearbyMy != null) {
+            tvNearbyMy.setText("我的广播：" + name + " · "
+                    + NearbyRadio.stateName(NearbyRadio.stateCode(tracking, paused))
+                    + " · " + locText + " · 半径 " + nearbyRadiusM + " 米");
+        }
+        if (tvNearbyStatus != null) {
+            String err = nearbyRadio == null ? "" : nearbyRadio.lastError();
+            if (nearbyBroadcasting) {
+                tvNearbyStatus.setText(nearbyRadio != null && nearbyRadio.isAdvertising()
+                        ? "正在广播：蓝牙 BLE 广播中（仅本页前台时生效）"
+                        : (err.isEmpty() ? "广播启动中…" : "广播未生效：" + err));
+            } else {
+                tvNearbyStatus.setText("广播未开启（默认关闭）；下方列表为扫描到的周围设备");
+            }
+        }
+    }
+
+    private void updateNearbyTick() {
+        if (!nearbyPanelShowing || nearbyRadio == null) return;
+        // 广播中：昵称 / 状态 / 位置 / 半径变化时刷新广播（最多 3 秒一次，避免频繁重启）
+        if (nearbyBroadcasting) {
+            byte[] payload = currentNearbyPayload();
+            long now = System.currentTimeMillis();
+            boolean changed = lastNearbySentPayload == null
+                    || !java.util.Arrays.equals(payload, lastNearbySentPayload);
+            if (changed && now - lastNearbySentAtMs >= 3000L) {
+                String err = nearbyRadio.updateBroadcast(payload, nearbyRadiusM);
+                if (err != null) {
+                    nearbyBroadcasting = false;
+                    Toast.makeText(this, err, Toast.LENGTH_LONG).show();
+                } else {
+                    lastNearbySentPayload = payload;
+                    lastNearbySentAtMs = now;
+                }
+            }
+        }
+        double[] loc = myRecentLocation();
+        boolean myHasLoc = TileMapView.isValidGeo(loc[0], loc[1]);
+        List<NearbyRadio.Peer> peers = nearbyRadio.peers(loc[0], loc[1], myHasLoc);
+        if (tvNearbyPeers != null) {
+            if (peers.isEmpty()) {
+                tvNearbyPeers.setText("暂未发现周围的 GPSHP 设备。\n对方需开启「向周围广播」并处于其广播半径内。");
+            } else {
+                SpannableStringBuilder sb = new SpannableStringBuilder();
+                for (int i = 0; i < peers.size(); i++) {
+                    NearbyRadio.Peer p = peers.get(i);
+                    if (i > 0) sb.append("\n");
+                    int dotStart = sb.length();
+                    sb.append("● ");
+                    sb.setSpan(new ForegroundColorSpan(
+                                    Color.HSVToColor(new float[]{p.hue, 0.9f, 0.95f})),
+                            dotStart, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    sb.append(p.name).append(" · ").append(NearbyRadio.stateName(p.state))
+                            .append(" · ").append(NearbyRadio.distanceLabel(p))
+                            .append(" · 信号 ").append(String.valueOf(p.rssi)).append(" dBm");
+                }
+                tvNearbyPeers.setText(sb);
+            }
+        }
+        if (tvNearbyTitle != null) {
+            tvNearbyTitle.setText("周围的 GPSHP 设备（" + peers.size() + " 台，扫描中…）");
+        }
+        // 地图上显示彩色箭头（只画带位置的设备），箭头下面跟名字
+        List<TileMapView.NearbyArrow> arrows = new ArrayList<>();
+        for (NearbyRadio.Peer p : peers) {
+            if (!p.hasLoc) continue;
+            TileMapView.NearbyArrow a = new TileMapView.NearbyArrow();
+            a.name = p.name;
+            a.lat = p.lat;
+            a.lon = p.lon;
+            a.bearing = p.hasBearing ? p.bearingDeg : 0f;
+            a.hue = p.hue;
+            arrows.add(a);
+        }
+        if (mapView != null) mapView.setNearbyArrows(arrows);
+        refreshNearbyUi();
+    }
+
     @Override protected void onResume() {
         super.onResume();
         tvStatus.setText("存储位置：" + TrackStore.locationDescription(this));
@@ -2146,6 +2570,8 @@ public class MainActivity extends Activity {
 
     @Override protected void onStop() {
         autoTileHandler.removeCallbacks(autoTileTick);
+        // v1.9.1 实验性功能：离开页面 / 切后台 / 锁屏时自动停止广播与扫描（默认关闭，避免忘关）
+        if (nearbyPanelShowing) hideNearbyPanel();
         // 切到后台 / 锁屏 / 按 Home 时静默保存一次，覆盖同一个 .data 文件，不反复新建
         if (tracking) {
             try {
@@ -2168,6 +2594,7 @@ public class MainActivity extends Activity {
         final SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
         final boolean night = sp.getBoolean("night_mode", false);
         final boolean simple = sp.getBoolean("simple_mode", false);
+        final boolean exp = sp.getBoolean("experimental_enabled", false);
         final String[] items = {
                 "导出轨迹（GPX / KML / CSV）",
                 "导入 GPX 轨迹（其他 App 导出的 .gpx）",
@@ -2182,7 +2609,8 @@ public class MainActivity extends Activity {
                 (mapView.isSpeedColorMode() ? "速度着色：已开启（点击关闭）" : "速度着色：已关闭（点击开启）"),
                 "切换底图：街道地图 / 卫星影像（当前：" + TileMapView.mapModeName() + "）",
                 "心率设备（BLE 手环 / 手表 / 心率带）",
-                "新手引导与隐私说明"
+                "新手引导与隐私说明",
+                (exp ? "实验性功能：已开启（主界面显示入口，点击关闭）" : "实验性功能：已关闭（点击开启，主界面出现入口）")
         };
         new AlertDialog.Builder(this)
                 .setTitle("更多功能")
@@ -2221,6 +2649,17 @@ public class MainActivity extends Activity {
                             case 11: toggleMapMode(); break;
                             case 12: showHrDeviceDialog(); break;
                             case 13: showPrivacyHelp(); break;
+                            case 14: {
+                                boolean e = !exp;
+                                sp.edit().putBoolean("experimental_enabled", e).apply();
+                                if (!e && nearbyPanelShowing) hideNearbyPanel();
+                                applyExperimentalEntry();
+                                applyTheme();
+                                Toast.makeText(MainActivity.this, e
+                                        ? "实验性功能已开启：主界面出现「实验性功能」按钮"
+                                        : "实验性功能已关闭（入口已隐藏）", Toast.LENGTH_LONG).show();
+                                break;
+                            }
                             default: break;
                         }
                     }
@@ -3125,6 +3564,11 @@ public class MainActivity extends Activity {
         precacheHandler.removeCallbacks(precacheTick);
         autoTileHandler.removeCallbacks(autoTileTick);
         gpsWatchHandler.removeCallbacksAndMessages(null);
+        nearbyHandler.removeCallbacksAndMessages(null);
+        if (nearbyRadio != null) {
+            try { nearbyRadio.stopBroadcast(); } catch (Throwable ignored) { }
+            try { nearbyRadio.stopScan(); } catch (Throwable ignored) { }
+        }
         if (previewSensors != null) previewSensors.stop();
         previewSensors = null;
         if (scanClient != null) {

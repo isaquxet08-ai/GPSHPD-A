@@ -89,10 +89,35 @@ public class TileMapView extends View {
     private static volatile boolean nightMode = false;
     private static final android.graphics.Rect FB_SRC = new android.graphics.Rect();
     private static final android.graphics.Rect FB_DST = new android.graphics.Rect();
+    // v1.9.1 实验性功能：周围广播设备的彩色箭头（仅屏幕显示，不进入活动图导出）
+    private List<NearbyArrow> nearbyArrows = new ArrayList<>();
+    private static final Paint NEARBY_ARROW_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Paint NEARBY_NAME_STROKE = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final Paint NEARBY_NAME_FILL = new Paint(Paint.ANTI_ALIAS_FLAG);
     static {
         CREDIT_LIGHT.setShadowLayer(4f, 0f, 1f, Color.parseColor("#99000000"));
         CREDIT_DARK.setShadowLayer(3f, 0f, 1f, Color.parseColor("#CCFFFFFF"));
         TILE_PAINT.setFilterBitmap(true);
+        NEARBY_ARROW_PAINT.setStyle(Paint.Style.FILL);
+        NEARBY_NAME_STROKE.setStyle(Paint.Style.STROKE);
+        NEARBY_NAME_STROKE.setStrokeWidth(4f);
+        NEARBY_NAME_STROKE.setColor(Color.parseColor("#D9000000"));
+        NEARBY_NAME_STROKE.setTextAlign(Paint.Align.CENTER);
+        NEARBY_NAME_STROKE.setFakeBoldText(true);
+        NEARBY_NAME_STROKE.setStrokeJoin(Paint.Join.ROUND);
+        NEARBY_NAME_FILL.setStyle(Paint.Style.FILL);
+        NEARBY_NAME_FILL.setTextAlign(Paint.Align.CENTER);
+        NEARBY_NAME_FILL.setFakeBoldText(true);
+    }
+
+    /** v1.9.1 实验性功能：地图上显示的周围广播设备（与本机箭头同形状，颜色按光谱色相区分）。 */
+    public static class NearbyArrow {
+        public String name;
+        public double lat, lon;
+        /** 对方手机朝向（度，0=北）；无方位时为 0。 */
+        public float bearing;
+        /** 光谱色相 0-359。 */
+        public int hue;
     }
     // 速度着色：慢蓝 / 步行绿 / 快橙 / 很快红（白描边共用 OUTLINE_PAINT）
     private static final Paint SPEED_SLOW = strokePaint(Color.parseColor("#1E88E5"), 9f);
@@ -322,6 +347,45 @@ public class TileMapView extends View {
         return a == null ? b == null : a.equals(b);
     }
 
+    /** v1.9.1 实验性功能：更新地图上周围广播设备的彩色箭头列表（只更新变化的帧）。 */
+    public void setNearbyArrows(List<NearbyArrow> list) {
+        List<NearbyArrow> copy = new ArrayList<>();
+        if (list != null) {
+            for (NearbyArrow a : list) {
+                if (a == null) continue;
+                NearbyArrow c = new NearbyArrow();
+                c.name = a.name;
+                c.lat = a.lat;
+                c.lon = a.lon;
+                c.bearing = a.bearing;
+                c.hue = a.hue;
+                copy.add(c);
+            }
+        }
+        boolean changed = copy.size() != nearbyArrows.size();
+        if (!changed) {
+            for (int i = 0; i < copy.size(); i++) {
+                NearbyArrow a = copy.get(i), b = nearbyArrows.get(i);
+                if (!eq(a.name, b.name) || a.lat != b.lat || a.lon != b.lon
+                        || a.bearing != b.bearing || a.hue != b.hue) {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if (!changed) return;
+        nearbyArrows = copy;
+        invalidate();
+    }
+
+    public void clearNearbyArrows() {
+        if (nearbyArrows.isEmpty()) return;
+        nearbyArrows = new ArrayList<>();
+        invalidate();
+    }
+
+    public int nearbyArrowCount() { return nearbyArrows.size(); }
+
     public void setSatellites(int gps, int beidou, String provider) {
         this.gpsSats = gps;
         this.beidouSats = beidou;
@@ -529,6 +593,50 @@ public class TileMapView extends View {
         // v1.7.2 绑定设备的黄色箭头（仅实时屏幕显示，不进入活动图导出）
         if (companionConnected && currentLocation != null) {
             drawHrCompanion(canvas, w, h, worldX(centerLon, zoom), worldY(centerLat, zoom));
+        }
+        // v1.9.1 实验性功能：周围广播设备的彩色箭头 + 昵称（仅实时屏幕显示）
+        if (!nearbyArrows.isEmpty()) {
+            drawNearbyArrows(canvas, w, h, worldX(centerLon, zoom), worldY(centerLat, zoom));
+        }
+    }
+
+    /** 绘制周围广播设备的彩色箭头（与本机箭头同形状同大小，光谱色相区分）+ 下方昵称。 */
+    private void drawNearbyArrows(Canvas canvas, int w, int h, double cwx, double cwy) {
+        if (nearbyArrows.isEmpty()) return;
+        float u = Math.max(1f, getResources().getDisplayMetrics().density);
+        for (NearbyArrow a : nearbyArrows) {
+            if (!isValidGeo(a.lat, a.lon)) continue;
+            PointF s = toScreen(a.lat, a.lon, w, h, zoom, cwx, cwy);
+            if (s.x < -40f || s.x > w + 40f || s.y < -40f || s.y > h + 40f) continue;
+            int hue = ((a.hue % 360) + 360) % 360;
+            int color = Color.HSVToColor(new float[]{hue, 0.9f, 0.95f});
+            NEARBY_ARROW_PAINT.setColor(color);
+            canvas.save();
+            canvas.translate(s.x, s.y);
+            canvas.rotate(a.bearing);
+            Path tri = new Path();
+            tri.moveTo(0, -26f);
+            tri.lineTo(16f, 16f);
+            tri.lineTo(0, 8f);
+            tri.lineTo(-16f, 16f);
+            tri.close();
+            canvas.drawPath(tri, NEARBY_ARROW_PAINT);
+            canvas.restore();
+            // 中心小圆点与本机箭头一致（白圈 + 设备色）
+            drawDot(canvas, s.x, s.y, 8f, color, Color.WHITE);
+            // 箭头下方跟名字（先描边再填充，浅色地图上也清晰）
+            String label = a.name == null ? "" : a.name.trim();
+            if (label.isEmpty()) label = "GPSHP 用户";
+            if (label.length() > 12) label = label.substring(0, 11) + "…";
+            float textSize = 12f * u;
+            NEARBY_NAME_STROKE.setTextSize(textSize);
+            NEARBY_NAME_FILL.setTextSize(textSize);
+            NEARBY_NAME_FILL.setColor(color);
+            float ty = s.y + 32f * u;
+            if (ty > h - 6f * u) ty = s.y - 30f * u;
+            float tx = Math.max(36f * u, Math.min(w - 36f * u, s.x));
+            canvas.drawText(label, tx, ty, NEARBY_NAME_STROKE);
+            canvas.drawText(label, tx, ty, NEARBY_NAME_FILL);
         }
     }
 
