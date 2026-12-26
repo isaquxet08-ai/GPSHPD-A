@@ -25,6 +25,7 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * 前台定位服务：免费调用 GPS / 北斗 / 网络定位，实时记录红线轨迹并写入 GPSHP/data/*.data。
@@ -44,6 +45,9 @@ public class TrackService extends Service {
     public static final String ACTION_PAUSE = "com.gpshp.tracker.PAUSE";
     public static final String ACTION_RESUME = "com.gpshp.tracker.RESUME";
     public static final String ACTION_SEGMENT = "com.gpshp.tracker.SEGMENT";
+    public static final String ACTION_LAP = "com.gpshp.tracker.LAP";
+    public static final String ACTION_LAP_DONE = "com.gpshp.tracker.LAP_DONE";
+    public static final String ACTION_HR_RECONNECT = "com.gpshp.tracker.HR_RECONNECT";
     public static final String EXTRA_POINTS = "points";
     public static final String EXTRA_FILE = "file";
     public static final String EXTRA_PATH = "path";
@@ -100,6 +104,31 @@ public class TrackService extends Service {
     private int lastStepsSeen = -1;
     private boolean lastAltTrusted = true;
 
+    // ===== v1.7.0 运动模式运行时状态 =====
+    private long totalDistM = 0;
+    private long movingMs = 0;
+    private long lastActiveMs = 0;
+    private boolean autoPaused = false;
+    private double kcalTotal = 0;
+    private long hrSum = 0;
+    private int hrCount = 0, maxHrSeen = 0;
+    private long cadSum = 0;
+    private int cadCount = 0;
+    private int currentHr = 0;
+    private long lastHrMs = 0;
+    private int currentCadence = 0;
+    private int cadStepsBase = -1;
+    private long cadTimeBase = 0;
+    private int lapCounter = 0;
+    private long lapStartMovingMs = 0;
+    private double lapStartDistM = 0;
+    private int lapPointStartIdx = 0;
+    private double nextAutoLapM = 0;
+    private boolean goalReached = false;
+    private int ageYears = 30;
+    private WorkoutVoice voice;
+    private BleHrClient hrClient;
+
     private final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
             try {
@@ -132,6 +161,10 @@ public class TrackService extends Service {
             pauseTracking();
         } else if (ACTION_RESUME.equals(action)) {
             resumeTracking();
+        } else if (ACTION_LAP.equals(action)) {
+            if (running && !paused) addLap("manual", true);
+        } else if (ACTION_HR_RECONNECT.equals(action)) {
+            if (running && !paused) startHrClient();
         } else if (ACTION_SENSOR_RESTART.equals(action)) {
             if (running) {
                 sensors.setRateHz(getSharedPreferences(PREF, MODE_PRIVATE)
@@ -155,7 +188,9 @@ public class TrackService extends Service {
         String loaded = intent.getStringExtra(EXTRA_POINTS);
         data.points.clear();
         data.sensorRecords.clear();
+        data.laps.clear();
         loadedPoints.clear();
+        boolean loadedOld = false;
         if (loaded != null && loaded.length() > 0) {
             GpshpData old = GpshpData.parse(loaded);
             data.points.addAll(old.points);
@@ -165,6 +200,16 @@ public class TrackService extends Service {
             if (!old.sessionId.isEmpty()) data.sessionId = old.sessionId;
             if (!old.startTime.isEmpty()) data.startTime = old.startTime;
             if (!old.navSystems.isEmpty()) data.navSystems = old.navSystems;
+            // 继续历史记录：沿用该记录的运动类型 / 目标 / 体重 / 计圈与累计运动用时
+            data.workoutType = old.workoutType;
+            data.goalType = old.goalType;
+            data.goalValue = old.goalValue;
+            data.weightKg = old.weightKg;
+            data.autoPause = old.autoPause;
+            data.voiceAnnounce = old.voiceAnnounce;
+            data.movingSeconds = old.movingSeconds;
+            data.laps.addAll(old.laps);
+            loadedOld = true;
             currentFileName = intent.getStringExtra(EXTRA_FILE);
         }
         if (data.sessionId.isEmpty()) {
@@ -172,6 +217,18 @@ public class TrackService extends Service {
             sp.edit().putString("session_id", data.sessionId).apply();
         }
         if (data.startTime.isEmpty()) data.startTime = GpshpData.nowString();
+        if (!loadedOld) {
+            // 新的一次记录：从「运动模式」设置读取类型 / 目标 / 体重 / 自动暂停 / 语音
+            data.workoutType = Workout.normalizeType(sp.getString("workout_type", Workout.FREE));
+            data.goalType = Workout.normalizeGoal(sp.getString("goal_type", Workout.GOAL_NONE));
+            data.goalValue = sp.getFloat("goal_value", 0f);
+            data.weightKg = Workout.weightOrDefault(sp.getFloat("weight_kg", 60f));
+            data.autoPause = sp.getBoolean("auto_pause_on", false);
+            data.voiceAnnounce = sp.getBoolean("voice_on", true);
+            data.movingSeconds = 0;
+            data.laps.clear();
+        }
+        ageYears = sp.getInt("age_years", 30);
 
         if (running) {
             broadcastStatus("已在记录中");
@@ -185,6 +242,9 @@ public class TrackService extends Service {
         lastAltTrusted = true;
         RawLogger.write(this, "EVENT", "START|account=" + data.accountName
                 + "|loadedPoints=" + data.points.size() + "|file=" + currentFileName
+                + "|workout=" + data.workoutType + "|goal=" + data.goalType + ":" + data.goalValue
+                + "|weightKg=" + data.weightKg + "|autoPause=" + data.autoPause
+                + "|voice=" + data.voiceAnnounce
                 + "|finePerm=" + (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
                     == PackageManager.PERMISSION_GRANTED)
                 + "|storage=" + TrackStore.locationDescription(this)
@@ -201,6 +261,9 @@ public class TrackService extends Service {
         boolean anyProvider = beginListeners(lowNow ? 1000 : 200);
 
         running = true;
+        initRuntime();
+        if (data.voiceAnnounce) voice = new WorkoutVoice(this);
+        startHrClient();
         broadcastStatus(anyProvider ? "GPS / 北斗定位已启动" : "请开启设备定位服务");
         // 立即读取一次最后已知位置，让红线和坐标轴尽早上图
         try {
@@ -344,8 +407,12 @@ public class TrackService extends Service {
         endListeners();
         if (savedRateHz >= 0) { savedRateHz = -1; }
         sensors.stop();
+        stopHrClient();
+        autoPaused = false;
+        lastActiveMs = 0;
+        syncRuntimeToData();
         writeRecovery();
-        RawLogger.write(this, "EVENT", "PAUSE|points=" + data.points.size());
+        RawLogger.write(this, "EVENT", "PAUSE|points=" + data.points.size() + "|movingS=" + (movingMs / 1000L));
         setNotificationText("已暂停记录（不采点，点 App 继续）");
         broadcastStatus("已暂停记录（不采点）");
     }
@@ -366,7 +433,13 @@ public class TrackService extends Service {
         boolean low = sp.getBoolean("low_power_on", true) && !screenOn;
         boolean any = beginListeners(low ? 1000 : 200);
         if (low) { savedRateHz = hz; sensors.setRateHz(SensorHub.RATE_1HZ); }
-        RawLogger.write(this, "EVENT", "RESUME|points=" + data.points.size());
+        // 暂停期间不计入运动用时，也不计步频；心率设备重新连接
+        lastActiveMs = 0;
+        autoPaused = false;
+        cadStepsBase = -1;
+        cadTimeBase = 0;
+        startHrClient();
+        RawLogger.write(this, "EVENT", "RESUME|points=" + data.points.size() + "|movingS=" + (movingMs / 1000L));
         setNotificationText(null);
         broadcastStatus(any ? "继续记录中" : "请开启设备定位服务");
     }
@@ -465,14 +538,15 @@ public class TrackService extends Service {
         if (!running || paused) return;
         boolean isGnss = "gps".equals(loc.getProvider());
         long now = loc.getTime() > 0 ? loc.getTime() : System.currentTimeMillis();
+        long wallNow = System.currentTimeMillis();
         // 只要收到 GNSS 回调就刷新时间戳（即使该点随后被静止/质量过滤丢弃），
         // 避免静止时 GNSS 被过滤 20 秒后网络定位重新混入造成跳点
-        if (isGnss) lastGnssFixMs = System.currentTimeMillis();
+        if (isGnss) lastGnssFixMs = wallNow;
         double rawLat = loc.getLatitude(), rawLon = loc.getLongitude();
         TrackPoint probe = new TrackPoint(now, rawLat, rawLon, 0, 0, 0, null, null, 0, 0);
 
         // 1) GNSS 优先：20 秒内有卫星定位时，屏蔽低精度网络定位，避免 GPS/北斗与基站/WiFi 交替造成红线反弹
-        if (!isGnss && System.currentTimeMillis() - lastGnssFixMs < 20000) {
+        if (!isGnss && wallNow - lastGnssFixMs < 20000) {
             RawLogger.write(this, "RAW_LOCATION_DROPPED",
                     "reason=NETWORK_SUPPRESSED_BY_GNSS|provider=" + loc.getProvider()
                             + "|accuracy=" + loc.getAccuracy());
@@ -493,10 +567,12 @@ public class TrackService extends Service {
             if (dt < 300 && dist < 1.5) {
                 RawLogger.write(this, "RAW_LOCATION_DROPPED",
                         "reason=DUPLICATE|provider=" + loc.getProvider() + "|dist=" + dist);
+                // 静止重复点：刷新运动用时基准，避免停着一会儿后把静止时间算进运动用时
+                if (lastActiveMs > 0) lastActiveMs = wallNow;
                 return;
             }
-            // 1.5) 零速保持（ZUPT）：传感器持续判定「静止」时冻结轨迹。
-            //      室内 / 电磁干扰 / 法拉第笼环境下 GNSS 只有 3–5 颗星，位置会缓慢游走几十上百米，
+            // 1.5) 零速保持（ZUPT）+ 自动暂停：传感器持续判定「静止」时冻结轨迹。
+            //      室内 / 电磁干扰 / 弱信号环境下 GNSS 只有 3–5 颗星，位置会缓慢游走几十上百米，
             //      但每一步距离都不大，跳点与反弹规则拦不住；此时只要没有运动证据
             //      （线性加速度仍静止、GNSS 速度低、计步未增加），无论 GNSS 漂到哪都不追加点，
             //      等真正走动（加速度/计步/速度显示在动）立即恢复记录。
@@ -520,7 +596,23 @@ public class TrackService extends Service {
             } else {
                 stillSinceMs = 0L;
             }
+            // 自动暂停：静止满 2 秒停表；一旦检测到运动就恢复（仅运动模式开启时生效）
+            if (!stillNow && autoPaused) {
+                autoPaused = false;
+                lastActiveMs = wallNow;
+                RawLogger.write(this, "EVENT", "AUTO_RESUME|movingS=" + (movingMs / 1000L)
+                        + "|points=" + data.points.size());
+                broadcastStatus("继续运动");
+            }
+            if (stillNow && data.autoPause && !autoPaused && now - stillSinceMs >= 2000L) {
+                autoPaused = true;
+                lastActiveMs = wallNow;
+                RawLogger.write(this, "EVENT", "AUTO_PAUSE|movingS=" + (movingMs / 1000L)
+                        + "|points=" + data.points.size());
+                broadcastStatus("自动暂停中（检测到静止，走起来自动继续）");
+            }
             if (stillNow && now - stillSinceMs >= 800L) {
+                lastActiveMs = wallNow; // 静止保持期间不计入运动用时
                 double holdRadius = Math.max(8.0, Math.min(35.0, loc.getAccuracy() * 1.6));
                 RawLogger.write(this, "RAW_LOCATION_DROPPED",
                         "reason=" + (dist < holdRadius ? "STILL_HOLD" : "STILL_DRIFT")
@@ -579,14 +671,46 @@ public class TrackService extends Service {
         String constellation = "GNSS".equals(provider) ? navSystems : "NETWORK";
         if ("GNSS".equals(provider) && gpsSats == 0 && beidouSats == 0) constellation = "GPS|BEIDOU";
         double alt = sensors.currentAltitude();
+        // 心率：BLE 设备 10 秒内有更新才写入，避免断线后沿用旧值；步频优先计步传感器，无计步器按速度估算
+        int hrNow = (currentHr > 0 && wallNow - lastHrMs <= 10000L) ? currentHr : 0;
+        int cadNow = computeCadence(sensors.getSteps(), sensors.hasStepSensor(),
+                loc.hasSpeed() ? loc.getSpeed() : 0f, wallNow);
         TrackPoint p = new TrackPoint(now, lat, lon,
                 alt,
                 loc.hasAccuracy() ? loc.getAccuracy() : 0,
                 loc.hasSpeed() ? loc.getSpeed() : 0,
                 provider, constellation, gpsSats, beidouSats,
                 sensors.getPressureHpa(), sensors.getSource());
+        p.hr = hrNow;
+        p.cadence = cadNow;
+        // 运动用时：只累计真正在移动的时间（手动暂停 / 自动暂停 / ZUPT 静止保持都不计），单段最多计 5 秒
+        if (lastActiveMs > 0 && !autoPaused) {
+            long dms = wallNow - lastActiveMs;
+            if (dms > 0) movingMs += Math.min(dms, 5000L);
+        }
+        lastActiveMs = wallNow;
+        // 累计距离与卡路里（增量计算，避免每个点 O(n) 重算整条轨迹）
+        if (!data.points.isEmpty()) {
+            TrackPoint prevAccepted = data.points.get(data.points.size() - 1);
+            double seg = TrackPoint.distanceMeters(prevAccepted, p);
+            if (seg > 0 && seg < 200) {
+                totalDistM += seg;
+                kcalTotal += Workout.segmentCalories(data.workoutType, p.time - prevAccepted.time, seg, data.weightKg);
+            }
+        }
+        if (p.hr >= 30 && p.hr <= 240) {
+            hrSum += p.hr;
+            hrCount++;
+            if (p.hr > maxHrSeen) maxHrSeen = p.hr;
+        }
+        if (p.cadence >= 30 && p.cadence <= 260) {
+            cadSum += p.cadence;
+            cadCount++;
+        }
         data.points.add(p);
         unsavedPoints++;
+        checkAutoLap();
+        checkGoal();
         // 异常退出恢复点：只写 App 私有目录（不影响公共存储 .data 的少写策略），每 30 秒或每 50 点一次
         long nowMs = System.currentTimeMillis();
         if (nowMs - lastRecoveryMs >= 30000L || data.points.size() - lastRecoveryPoints >= 50) {
@@ -605,15 +729,247 @@ public class TrackService extends Service {
         b.putExtra("alt", alt);
         b.putExtra("elevGain", data.altitudeGainMeters());
         b.putExtra("steps", sensors.hasStepSensor() ? sensors.getSteps()
-                : (int) Math.round(data.totalDistanceMeters() / 0.7));
+                : (int) Math.round(totalDistM / 0.7));
         b.putExtra("stepSource", sensors.hasStepSensor() ? sensors.getStepSource() : "ESTIMATED");
         b.putExtra("altSource", sensors.getSource());
         b.putExtra("pressure", sensors.getPressureHpa());
         b.putExtra("points", data.points.size());
         b.putExtra("count", data.points.size());
+        // v1.7.0 运动模式实时指标（界面直接展示，避免每 200ms 重算整条轨迹）
+        b.putExtra("workoutType", data.workoutType);
+        b.putExtra("distM", totalDistM);
+        b.putExtra("movingS", movingMs / 1000L);
+        b.putExtra("kcal", kcalTotal);
+        b.putExtra("hr", p.hr);
+        b.putExtra("avgHr", hrCount > 0 ? (int) Math.round(hrSum / (double) hrCount) : 0);
+        b.putExtra("maxHr", maxHrSeen);
+        b.putExtra("cadence", p.cadence);
+        b.putExtra("avgCadence", cadCount > 0 ? (int) Math.round(cadSum / (double) cadCount) : 0);
+        b.putExtra("lapCount", lapCounter);
+        b.putExtra("autoPaused", autoPaused);
+        b.putExtra("goalReached", goalReached);
         b.setPackage(getPackageName());
         try { sendBroadcast(b); } catch (Throwable t) { RawLogger.error(this, "BROADCAST_LOCATION_FAILED", t); }
         // 不再在画红线/采点过程中自动写盘：仅在停止记录、切到后台或用户主动点保存时保存
+    }
+
+    // ================= v1.7.0 运动模式：运行时累计、计圈、目标、心率设备 =================
+
+    /** 开始时初始化运动运行时状态（兼容继续已有记录：沿用其累计距离 / 运动用时 / 计圈）。 */
+    private void initRuntime() {
+        totalDistM = Math.round(data.totalDistanceMeters());
+        movingMs = Math.max(0L, data.movingSeconds * 1000L);
+        lastActiveMs = 0;
+        autoPaused = false;
+        currentHr = 0;
+        lastHrMs = 0;
+        currentCadence = 0;
+        cadStepsBase = -1;
+        cadTimeBase = 0;
+        kcalTotal = data.calories();
+        hrSum = 0; hrCount = 0; maxHrSeen = 0;
+        cadSum = 0; cadCount = 0;
+        for (TrackPoint p : data.points) {
+            if (p.hr >= 30 && p.hr <= 240) {
+                hrSum += p.hr; hrCount++;
+                if (p.hr > maxHrSeen) maxHrSeen = p.hr;
+            }
+            if (p.cadence >= 30 && p.cadence <= 260) { cadSum += p.cadence; cadCount++; }
+        }
+        lapCounter = data.laps.size();
+        lapStartMovingMs = movingMs;
+        lapStartDistM = totalDistM;
+        lapPointStartIdx = data.points.size();
+        int lapLen = Workout.lapDistanceMeters(data.workoutType);
+        nextAutoLapM = lapLen > 0 ? (Math.floor(totalDistM / (double) lapLen) + 1) * lapLen : 0;
+        goalReached = isGoalReached();
+    }
+
+    private void syncRuntimeToData() {
+        data.movingSeconds = Math.max(0L, movingMs / 1000L);
+    }
+
+    /** 按已绑定的 BLE 心率设备地址连接；未绑定则什么也不做。 */
+    private void startHrClient() {
+        stopHrClient();
+        SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        final String addr = sp.getString("hr_device_address", "");
+        final String name = sp.getString("hr_device_name", "");
+        if (addr == null || addr.isEmpty()) return;
+        hrClient = new BleHrClient(this);
+        hrClient.setListener(new BleHrClient.Listener() {
+            @Override public void onScanResult(String address, String n, int rssi) { }
+            @Override public void onState(String state, boolean connected) {
+                RawLogger.write(TrackService.this, "EVENT", "BLE_HR_STATE|state=" + state + "|connected=" + connected);
+                if (connected || (state != null && (state.contains("未开启") || state.contains("没有")
+                        || state.contains("权限") || state.contains("已断开")))) {
+                    broadcastStatus("心率设备：" + state);
+                }
+            }
+            @Override public void onHeartRate(int bpm) {
+                currentHr = bpm;
+                lastHrMs = System.currentTimeMillis();
+            }
+        });
+        hrClient.connect(addr, name);
+        RawLogger.write(this, "EVENT", "BLE_HR_CONNECT_TRY|name=" + name + "|address=" + addr);
+    }
+
+    private void stopHrClient() {
+        if (hrClient != null) {
+            try { hrClient.disconnect(); } catch (Throwable ignored) { }
+            hrClient = null;
+        }
+        currentHr = 0;
+        lastHrMs = 0;
+    }
+
+    /** 步频：优先计步传感器（3 秒窗口增量换算 spm），无计步器按速度与步幅估算；骑行不计步频。 */
+    private int computeCadence(int stepsNow, boolean hasStep, float speedMps, long wallNow) {
+        if (Workout.isCycling(data.workoutType)) return 0;
+        if (hasStep) {
+            if (cadStepsBase < 0) {
+                cadStepsBase = stepsNow;
+                cadTimeBase = wallNow;
+                return currentCadence;
+            }
+            long dt = wallNow - cadTimeBase;
+            if (dt >= 3000L) {
+                int d = stepsNow - cadStepsBase;
+                if (d >= 0 && dt <= 30000L) {
+                    currentCadence = clampInt((int) Math.round(d * 60000.0 / dt), 0, 260);
+                }
+                cadStepsBase = stepsNow;
+                cadTimeBase = wallNow;
+            }
+            return currentCadence;
+        }
+        if (speedMps > 0.4f) {
+            double stride = Workout.strideMeters(data.workoutType, speedMps);
+            if (stride > 0.2) return clampInt((int) Math.round(speedMps * 60.0 / stride), 0, 260);
+        }
+        return 0;
+    }
+
+    private static int clampInt(int v, int lo, int hi) {
+        return Math.max(lo, Math.min(hi, v));
+    }
+
+    private int avgHrInRange(int from, int to) {
+        long sum = 0; int n = 0;
+        int end = Math.min(to, data.points.size());
+        for (int i = Math.max(0, from); i < end; i++) {
+            int hr = data.points.get(i).hr;
+            if (hr >= 30 && hr <= 240) { sum += hr; n++; }
+        }
+        return n == 0 ? 0 : (int) Math.round(sum / (double) n);
+    }
+
+    private int avgCadenceInRange(int from, int to) {
+        long sum = 0; int n = 0;
+        int end = Math.min(to, data.points.size());
+        for (int i = Math.max(0, from); i < end; i++) {
+            int c = data.points.get(i).cadence;
+            if (c >= 30 && c <= 260) { sum += c; n++; }
+        }
+        return n == 0 ? 0 : (int) Math.round(sum / (double) n);
+    }
+
+    /** 结束当前圈并开始新圈：自动（每 1 km / 400 m 等）或手动「计圈」。 */
+    private synchronized void addLap(String kind, boolean announce) {
+        if (!running || data.points.isEmpty()) return;
+        double lapDist = Math.max(0, totalDistM - lapStartDistM);
+        long lapDurMs = Math.max(0, movingMs - lapStartMovingMs);
+        if ("manual".equals(kind) && lapDist < 1.0) {
+            broadcastStatus("当前圈距离过短，未计圈");
+            return;
+        }
+        GpshpData.Lap lap = new GpshpData.Lap();
+        lap.index = ++lapCounter;
+        lap.startMs = System.currentTimeMillis() - lapDurMs;
+        lap.durationMs = lapDurMs;
+        lap.distanceM = lapDist;
+        lap.avgHr = avgHrInRange(lapPointStartIdx, data.points.size());
+        lap.cadence = avgCadenceInRange(lapPointStartIdx, data.points.size());
+        lap.kind = kind == null ? "auto" : kind;
+        data.laps.add(lap);
+        lapStartMovingMs = movingMs;
+        lapStartDistM = totalDistM;
+        lapPointStartIdx = data.points.size();
+        double pace = Workout.avgPaceSecPerKm(lapDurMs / 1000L, lapDist);
+        RawLogger.write(this, "EVENT", "LAP|index=" + lap.index + "|kind=" + lap.kind
+                + "|distM=" + lapDist + "|durationS=" + (lapDurMs / 1000L)
+                + "|pace=" + Workout.paceText(pace) + "|avgHr=" + lap.avgHr + "|cadence=" + lap.cadence);
+        Intent b = new Intent(ACTION_LAP_DONE);
+        b.putExtra("index", lap.index);
+        b.putExtra("kind", lap.kind);
+        b.putExtra("distM", lapDist);
+        b.putExtra("durationS", lapDurMs / 1000L);
+        b.putExtra("pace", Workout.paceText(pace));
+        b.putExtra("avgHr", lap.avgHr);
+        b.setPackage(getPackageName());
+        try { sendBroadcast(b); } catch (Throwable ignored) { }
+        broadcastStatus("第 " + lap.index + " 圈 · " + Workout.distanceText(lapDist)
+                + (lapDurMs > 0 ? " · 配速 " + Workout.paceText(pace) : ""));
+        if (announce) {
+            WorkoutVoice.vibrate(this, 120);
+            if (voice != null && data.voiceAnnounce) {
+                String msg;
+                if (Workout.isCycling(data.workoutType)) {
+                    double kmh = lapDurMs > 0 ? lapDist / (lapDurMs / 1000.0) * 3.6 : 0;
+                    msg = "已完成 " + Workout.distanceText(lapDist) + "，本圈均速 "
+                            + String.format(Locale.US, "%.1f", kmh) + " 公里每小时，总用时 "
+                            + Workout.formatSpeechDuration(movingMs / 1000L);
+                } else {
+                    msg = "已完成 " + Workout.distanceText(lapDist) + "，第 " + lap.index + " 圈，本圈配速 "
+                            + Workout.paceSpeech(pace) + "，总用时 " + Workout.formatSpeechDuration(movingMs / 1000L);
+                }
+                if (hrCount > 0) msg += "，平均心率 " + Math.round(hrSum / (double) hrCount) + "。";
+                voice.speak(msg);
+            }
+        }
+    }
+
+    /** 达到自动计圈距离时逐圈结算（跑步 1 km、冲刺 400 m、骑行 5 km）。 */
+    private void checkAutoLap() {
+        int lapLen = Workout.lapDistanceMeters(data.workoutType);
+        if (lapLen <= 0) return;
+        if (nextAutoLapM <= 0) nextAutoLapM = lapLen;
+        int guard = 0;
+        while (totalDistM >= nextAutoLapM && guard++ < 5) {
+            nextAutoLapM += lapLen;
+            addLap("auto", true);
+        }
+    }
+
+    private boolean isGoalReached() {
+        if (data.goalValue <= 0) return false;
+        if (Workout.GOAL_DISTANCE.equals(data.goalType)) return totalDistM >= data.goalValue * 1000.0;
+        if (Workout.GOAL_TIME.equals(data.goalType)) return movingMs >= data.goalValue * 60000.0;
+        if (Workout.GOAL_CALORIES.equals(data.goalType)) return kcalTotal >= data.goalValue;
+        return false;
+    }
+
+    /** 目标（距离 / 时间 / 卡路里）完成时播报一次，不停止记录。 */
+    private void checkGoal() {
+        if (goalReached || !isGoalReached()) return;
+        goalReached = true;
+        String msg;
+        if (Workout.GOAL_DISTANCE.equals(data.goalType)) {
+            msg = "目标 " + Workout.distanceText(data.goalValue * 1000) + " 已完成";
+        } else if (Workout.GOAL_TIME.equals(data.goalType)) {
+            msg = "目标 " + Workout.formatSpeechDuration((long) (data.goalValue * 60)) + " 已完成";
+        } else {
+            msg = "卡路里目标 " + String.format(Locale.US, "%.0f", data.goalValue) + " 千卡已完成";
+        }
+        RawLogger.write(this, "EVENT", "GOAL_REACHED|type=" + data.goalType + "|value=" + data.goalValue
+                + "|distM=" + totalDistM + "|movingS=" + (movingMs / 1000L) + "|kcal=" + kcalTotal);
+        broadcastStatus("🎯 " + msg + " · 用时 " + Workout.formatHms(movingMs / 1000L));
+        WorkoutVoice.vibrate(this, 300);
+        if (voice != null && data.voiceAnnounce) {
+            voice.speak("目标已完成，" + msg + "，总用时 " + Workout.formatSpeechDuration(movingMs / 1000L)
+                    + (hrCount > 0 ? "，平均心率 " + Math.round(hrSum / (double) hrCount) + "。" : "。"));
+        }
     }
 
     /** 保存 .data 到 GPSHP/data；同一会话固定覆盖同一个文件，避免反复新建文件占满存储。 */
@@ -629,8 +985,9 @@ public class TrackService extends Service {
         data.altSource = sensors.getSource();
         data.p0Hpa = sensors.getP0Hpa();
         data.steps = sensors.hasStepSensor() ? sensors.getSteps()
-                : (int) Math.round(data.totalDistanceMeters() / 0.7);
+                : (int) Math.round(totalDistM / 0.7);
         data.stepSource = sensors.hasStepSensor() ? sensors.getStepSource() : "ESTIMATED";
+        data.movingSeconds = Math.max(0L, movingMs / 1000L);
         data.status = running ? "ACTIVE" : "STOPPED";
         String fileName = currentFileName.isEmpty()
                 ? GpshpData.defaultFileName(System.currentTimeMillis()) : currentFileName;
@@ -663,8 +1020,9 @@ public class TrackService extends Service {
             data.lastSaveTime = GpshpData.nowString();
             data.altSource = sensors.getSource();
             data.steps = sensors.hasStepSensor() ? sensors.getSteps()
-                    : (int) Math.round(data.totalDistanceMeters() / 0.7);
+                    : (int) Math.round(totalDistM / 0.7);
             data.stepSource = sensors.hasStepSensor() ? sensors.getStepSource() : "ESTIMATED";
+            data.movingSeconds = Math.max(0L, movingMs / 1000L);
             data.status = "RECOVERY";
             String content = data.serialize();
             File tmp = new File(getFilesDir(), "recovery.tmp");
@@ -700,6 +1058,8 @@ public class TrackService extends Service {
             String oldSession = data.sessionId;
             data.points.clear();
             data.sensorRecords.clear();
+            data.laps.clear();
+            data.movingSeconds = 0;
             loadedPoints.clear();
             data.sessionId = "S" + System.currentTimeMillis();
             data.startTime = GpshpData.nowString();
@@ -707,6 +1067,13 @@ public class TrackService extends Service {
             currentFileName = "";
             lastRecoveryMs = 0;
             lastRecoveryPoints = 0;
+            // 新的一天：运动用时 / 计圈 / 目标 / 累计指标全部从零开始
+            totalDistM = 0; movingMs = 0; lastActiveMs = 0; autoPaused = false; kcalTotal = 0;
+            hrSum = 0; hrCount = 0; maxHrSeen = 0; cadSum = 0; cadCount = 0;
+            lapCounter = 0; lapStartMovingMs = 0; lapStartDistM = 0; lapPointStartIdx = 0;
+            int lapLen = Workout.lapDistanceMeters(data.workoutType);
+            nextAutoLapM = lapLen;
+            goalReached = false;
             sp.edit().putString("session_id", data.sessionId)
                     .putString("start_time", data.startTime)
                     .remove("last_file").apply();
@@ -729,9 +1096,19 @@ public class TrackService extends Service {
         unregisterScreenReceiver();
         savedRateHz = -1;
         sensors.stop();
+        stopHrClient();
+        if (voice != null) {
+            try { voice.shutdown(); } catch (Throwable ignored) { }
+            voice = null;
+        }
         running = false;
         paused = false;
-        RawLogger.write(this, "EVENT", "STOP|save=" + save + "|points=" + data.points.size());
+        autoPaused = false;
+        lastActiveMs = 0;
+        syncRuntimeToData();
+        RawLogger.write(this, "EVENT", "STOP|save=" + save + "|points=" + data.points.size()
+                + "|workout=" + data.workoutType + "|movingS=" + (movingMs / 1000L)
+                + "|laps=" + data.laps.size());
         if (save) saveNow();
         else stopForeground(true);
         // 正常停止后删除恢复快照（已写入 .data 或用户主动丢弃）
@@ -787,6 +1164,11 @@ public class TrackService extends Service {
 
     @Override public void onDestroy() {
         unregisterScreenReceiver();
+        stopHrClient();
+        if (voice != null) {
+            try { voice.shutdown(); } catch (Throwable ignored) { }
+            voice = null;
+        }
         if (running) stopTracking(true);
         RawLogger.flushNow();
         super.onDestroy();

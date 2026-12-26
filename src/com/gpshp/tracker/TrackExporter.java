@@ -23,6 +23,7 @@ public class TrackExporter {
         sb.append("<gpx version=\"1.1\" creator=\"GPSHP Tracker\" ")
                 .append("xmlns=\"http://www.topografix.com/GPX/1/1\" ")
                 .append("xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" ")
+                .append("xmlns:gpxtpx=\"http://www.garmin.com/xmlschemas/TrackPointExtension/v1\" ")
                 .append("xsi:schemaLocation=\"http://www.topografix.com/GPX/1/1 ")
                 .append("http://www.topografix.com/GPX/1/1/gpx.xsd\">\n");
         sb.append("  <metadata><name>")
@@ -31,13 +32,19 @@ public class TrackExporter {
                 .append(isoTime(firstTime(d)))
                 .append("</time></metadata>\n");
         sb.append("  <trk>\n    <name>").append(esc(gpxName(d))).append("</name>\n")
-                .append("    <type>walking</type>\n    <trkseg>\n");
+                .append("    <type>").append(gpxType(d)).append("</type>\n    <trkseg>\n");
         for (TrackPoint p : d.points) {
             sb.append(String.format(Locale.US,
                     "      <trkpt lat=\"%.7f\" lon=\"%.7f\"><ele>%.1f</ele><time>%s</time>",
                     p.lat, p.lon, p.alt, isoTime(p.time)));
             if (p.speed > 0) sb.append(String.format(Locale.US, "<speed>%.2f</speed>", p.speed));
             if (p.accuracy > 0) sb.append(String.format(Locale.US, "<hdop>%.1f</hdop>", p.accuracy));
+            if (p.hr > 0 || p.cadence > 0) {
+                sb.append("<extensions><gpxtpx:TrackPointExtension>");
+                if (p.hr > 0) sb.append("<gpxtpx:hr>").append(p.hr).append("</gpxtpx:hr>");
+                if (p.cadence > 0) sb.append("<gpxtpx:cad>").append(p.cadence).append("</gpxtpx:cad>");
+                sb.append("</gpxtpx:TrackPointExtension></extensions>");
+            }
             sb.append("</trkpt>\n");
         }
         sb.append("    </trkseg>\n  </trk>\n</gpx>\n");
@@ -64,7 +71,7 @@ public class TrackExporter {
     public static String toCsv(GpshpData d) {
         StringBuilder sb = new StringBuilder();
         sb.append("time_iso,time_ms,lat,lon,alt_m,accuracy_m,speed_mps,provider,constellation,")
-                .append("gps_sats,beidou_sats,pressure_hpa,alt_source\n");
+                .append("gps_sats,beidou_sats,pressure_hpa,alt_source,hr_bpm,cadence_spm\n");
         for (TrackPoint p : d.points) {
             sb.append(isoTime(p.time)).append(',')
                     .append(p.time).append(',')
@@ -78,7 +85,9 @@ public class TrackExporter {
                     .append(p.gpsSats).append(',')
                     .append(p.beidouSats).append(',')
                     .append(String.format(Locale.US, "%.2f", p.pressureHpa)).append(',')
-                    .append(csv(p.altSource)).append('\n');
+                    .append(csv(p.altSource)).append(',')
+                    .append(p.hr > 0 ? String.valueOf(p.hr) : "").append(',')
+                    .append(p.cadence > 0 ? String.valueOf(p.cadence) : "").append('\n');
         }
         return sb.toString();
     }
@@ -98,6 +107,17 @@ public class TrackExporter {
         RawLogger.write(ctx, "EVENT", "EXPORT_OK|format=" + fmt + "|file=" + name
                 + "|points=" + d.points.size() + "|path=" + path);
         return path;
+    }
+
+    /** GPX 1.1 轨迹类型：跑步 / 快走 / 徒步 / 骑行 / 冲刺等映射到通用运动类型。 */
+    private static String gpxType(GpshpData d) {
+        String t = Workout.normalizeType(d.workoutType);
+        if (Workout.RUN.equals(t) || Workout.SPRINT.equals(t)) return "running";
+        if (Workout.TRAIL.equals(t)) return "trail_running";
+        if (Workout.WALK.equals(t)) return "walking";
+        if (Workout.HIKING.equals(t)) return "hiking";
+        if (Workout.CYCLING.equals(t)) return "cycling";
+        return "walking";
     }
 
     private static String gpxName(GpshpData d) {

@@ -1,0 +1,321 @@
+package com.gpshp.tracker;
+
+import android.Manifest;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothGatt;
+import android.bluetooth.BluetoothGattCallback;
+import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothGattDescriptor;
+import android.bluetooth.BluetoothGattService;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothProfile;
+import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanResult;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+
+import java.util.HashSet;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * v1.7.0 通用 BLE 心率设备接入（标准 GATT 心率服务 0x180D / 测量特征 0x2A37）。
+ * 适用于支持「心率广播」的手环 / 运动手表 / 心率带（Garmin、Polar、Coros、Suunto、部分华为/小米等）。
+ * 不依赖任何厂商 SDK / 云服务。扫描用于前台绑定；记录时按已绑定地址直接连接，断线自动重连。
+ */
+public class BleHrClient {
+    public interface Listener {
+        void onScanResult(String address, String name, int rssi);
+        /** state 为可读状态文本；connected 表示已拿到心率服务连接。 */
+        void onState(String state, boolean connected);
+        void onHeartRate(int bpm);
+    }
+
+    public static final UUID HR_SERVICE = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb");
+    public static final UUID HR_MEASUREMENT = UUID.fromString("00002a37-0000-1000-8000-00805f9b34fb");
+    public static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
+
+    private final Context ctx;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private Listener listener;
+
+    private BluetoothAdapter adapter;
+    private BluetoothLeScanner scanner;
+    private boolean scanning = false;
+    private final Set<String> seen = new HashSet<>();
+
+    private BluetoothGatt gatt;
+    private String targetAddress = "";
+    private String targetName = "";
+    private boolean wantConnected = false;
+    private boolean connected = false;
+    private boolean manualClose = false;
+    private int retryCount = 0;
+
+    public BleHrClient(Context ctx) {
+        this.ctx = ctx.getApplicationContext();
+        try {
+            BluetoothManager bm = (BluetoothManager) this.ctx.getSystemService(Context.BLUETOOTH_SERVICE);
+            adapter = bm == null ? null : bm.getAdapter();
+        } catch (Throwable ignored) { adapter = null; }
+    }
+
+    public void setListener(Listener l) { this.listener = l; }
+
+    public boolean isBluetoothEnabled() {
+        try { return adapter != null && adapter.isEnabled(); } catch (Throwable t) { return false; }
+    }
+
+    public boolean isScanning() { return scanning; }
+
+    public boolean isConnected() { return connected; }
+
+    public static String[] requiredPermissions() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            return new String[]{Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT};
+        }
+        return new String[]{Manifest.permission.ACCESS_FINE_LOCATION};
+    }
+
+    public static boolean hasPermissions(Context c) {
+        for (String p : requiredPermissions()) {
+            if (c.checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) return false;
+        }
+        return true;
+    }
+
+    private void notifyState(final String state, final boolean conn) {
+        if (listener == null) return;
+        main.post(new Runnable() {
+            @Override public void run() { if (listener != null) listener.onState(state, conn); }
+        });
+    }
+
+    // ---------------- 扫描（仅在前台绑定界面使用） ----------------
+
+    public boolean startScan() {
+        stopScan();
+        if (adapter == null) { notifyState("本机不支持蓝牙", false); return false; }
+        try { if (!adapter.isEnabled()) { notifyState("蓝牙未开启，请先打开系统蓝牙", false); return false; } }
+        catch (SecurityException e) { notifyState("缺少蓝牙权限", false); return false; }
+        if (!hasPermissions(ctx)) { notifyState("缺少蓝牙权限", false); return false; }
+        try {
+            scanner = adapter.getBluetoothLeScanner();
+            if (scanner == null) { notifyState("蓝牙未就绪，请稍后重试", false); return false; }
+            seen.clear();
+            scanner.startScan(scanCallback);
+            scanning = true;
+            return true;
+        } catch (Throwable t) {
+            notifyState("扫描启动失败：" + t.getMessage(), false);
+            return false;
+        }
+    }
+
+    public void stopScan() {
+        if (!scanning) return;
+        scanning = false;
+        try { if (scanner != null) scanner.stopScan(scanCallback); } catch (Throwable ignored) { }
+    }
+
+    private final ScanCallback scanCallback = new ScanCallback() {
+        @Override public void onScanResult(int callbackType, final ScanResult result) {
+            try {
+                if (result == null || result.getDevice() == null) return;
+                final BluetoothDevice dev = result.getDevice();
+                final String addr = dev.getAddress();
+                if (addr == null || seen.contains(addr)) return;
+                seen.add(addr);
+                String name = null;
+                try { name = result.getScanRecord() != null ? result.getScanRecord().getDeviceName() : null; }
+                catch (Throwable ignored) { }
+                if (name == null || name.trim().isEmpty()) {
+                    try { name = dev.getName(); } catch (Throwable ignored) { }
+                }
+                if (name == null || name.trim().isEmpty()) name = "未命名设备";
+                final String finalName = name.trim();
+                final int rssi = result.getRssi();
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        if (listener != null) listener.onScanResult(addr, finalName, rssi);
+                    }
+                });
+            } catch (Throwable ignored) { }
+        }
+
+        @Override public void onScanFailed(final int errorCode) {
+            scanning = false;
+            notifyState("扫描失败（错误码 " + errorCode + "）", false);
+        }
+    };
+
+    // ---------------- 连接与心率通知 ----------------
+
+    /** 绑定地址并连接；断开后自动重连（每 5 秒），直到 disconnect()。 */
+    public void connect(String address, String name) {
+        stopScan();
+        closeGatt();
+        if (address == null || address.trim().isEmpty()) return;
+        targetAddress = address.trim();
+        targetName = name == null ? "" : name.trim();
+        wantConnected = true;
+        manualClose = false;
+        retryCount = 0;
+        connectInternal();
+    }
+
+    private void connectInternal() {
+        if (!wantConnected) return;
+        if (adapter == null) { notifyState("本机不支持蓝牙", false); return; }
+        try {
+            if (!adapter.isEnabled()) {
+                notifyState("蓝牙未开启，等待重新打开…", false);
+                scheduleReconnect();
+                return;
+            }
+        } catch (SecurityException e) { notifyState("缺少蓝牙权限", false); return; }
+        if (!hasPermissions(ctx)) { notifyState("缺少蓝牙权限", false); return; }
+        try {
+            closeGattInternal();
+            BluetoothDevice dev = adapter.getRemoteDevice(targetAddress);
+            notifyState("正在连接 " + (targetName.isEmpty() ? targetAddress : targetName) + "…", false);
+            gatt = dev.connectGatt(ctx, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
+            if (gatt == null) scheduleReconnect();
+        } catch (Throwable t) {
+            notifyState("连接失败：" + t.getMessage(), false);
+            scheduleReconnect();
+        }
+    }
+
+    public void disconnect() {
+        wantConnected = false;
+        manualClose = true;
+        connected = false;
+        main.removeCallbacks(reconnectRunnable);
+        closeGatt();
+        if (listener != null) notifyState("已断开", false);
+    }
+
+    private void closeGatt() {
+        try { closeGattInternal(); } catch (Throwable ignored) { }
+        if (gatt != null) {
+            try { gatt.close(); } catch (Throwable ignored) { }
+            gatt = null;
+        }
+    }
+
+    private void closeGattInternal() {
+        if (gatt != null) {
+            try { gatt.disconnect(); } catch (Throwable ignored) { }
+        }
+    }
+
+    private final Runnable reconnectRunnable = new Runnable() {
+        @Override public void run() {
+            if (wantConnected && !connected) connectInternal();
+        }
+    };
+
+    private void scheduleReconnect() {
+        main.removeCallbacks(reconnectRunnable);
+        if (wantConnected) main.postDelayed(reconnectRunnable, 5000);
+    }
+
+    private final BluetoothGattCallback gattCallback = new BluetoothGattCallback() {
+        @Override public void onConnectionStateChange(final BluetoothGatt g, final int status, final int newState) {
+            main.post(new Runnable() {
+                @Override public void run() {
+                    if (g != gatt) return;
+                    if (newState == BluetoothProfile.STATE_CONNECTED) {
+                        retryCount = 0;
+                        notifyState("已连接，正在读取心率服务…", false);
+                        try { g.discoverServices(); } catch (Throwable t) { notifyState("服务发现失败", false); }
+                    } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                        boolean wasConnected = connected;
+                        connected = false;
+                        if (manualClose || !wantConnected) {
+                            notifyState("已断开", false);
+                        } else {
+                            notifyState(wasConnected ? "心率设备断开，重连中…" : "连接失败，重试中…", false);
+                            closeGatt();
+                            scheduleReconnect();
+                        }
+                    }
+                }
+            });
+        }
+
+        @Override public void onServicesDiscovered(final BluetoothGatt g, final int status) {
+            main.post(new Runnable() {
+                @Override public void run() {
+                    if (g != gatt) return;
+                    if (status != BluetoothGatt.GATT_SUCCESS) {
+                        notifyState("读取服务失败（" + status + "）", false);
+                        return;
+                    }
+                    BluetoothGattService svc = g.getService(HR_SERVICE);
+                    if (svc == null) {
+                        notifyState("该设备没有标准心率服务（请在手环/手表上开启「心率广播」）", false);
+                        return;
+                    }
+                    BluetoothGattCharacteristic ch = svc.getCharacteristic(HR_MEASUREMENT);
+                    if (ch == null) {
+                        notifyState("心率特征缺失", false);
+                        return;
+                    }
+                    try {
+                        g.setCharacteristicNotification(ch, true);
+                        BluetoothGattDescriptor desc = ch.getDescriptor(CCCD);
+                        if (desc != null) {
+                            desc.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+                            g.writeDescriptor(desc);
+                        }
+                        connected = true;
+                        retryCount = 0;
+                        notifyState("已连接 " + (targetName.isEmpty() ? targetAddress : targetName) + "（等待心率）", true);
+                    } catch (Throwable t) {
+                        notifyState("订阅心率失败：" + t.getMessage(), false);
+                    }
+                }
+            });
+        }
+
+        @Override public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic ch) {
+            try {
+                if (ch == null || !HR_MEASUREMENT.equals(ch.getUuid())) return;
+                final int bpm = parseHeartRate(ch.getValue());
+                if (bpm > 0) deliverHeartRate(bpm);
+            } catch (Throwable ignored) { }
+        }
+
+        @Override public void onDescriptorWrite(BluetoothGatt g, BluetoothGattDescriptor d, int status) {
+            if (d != null && CCCD.equals(d.getUuid())) {
+                notifyState(status == BluetoothGatt.GATT_SUCCESS
+                        ? "已订阅心率实时通知" : "订阅心率通知失败（" + status + "）", status == BluetoothGatt.GATT_SUCCESS && connected);
+            }
+        }
+    };
+
+    private void deliverHeartRate(final int bpm) {
+        if (listener == null) return;
+        main.post(new Runnable() {
+            @Override public void run() { if (listener != null) listener.onHeartRate(bpm); }
+        });
+    }
+
+    /** 解析 0x2A37 心率测量值：flags bit0=1 为 uint16，否则 uint8。 */
+    public static int parseHeartRate(byte[] v) {
+        if (v == null || v.length < 2) return -1;
+        int flags = v[0] & 0xFF;
+        if ((flags & 0x01) != 0) {
+            if (v.length < 3) return -1;
+            return (v[1] & 0xFF) | ((v[2] & 0xFF) << 8);
+        }
+        return v[1] & 0xFF;
+    }
+}

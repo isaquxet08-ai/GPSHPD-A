@@ -636,11 +636,13 @@ public class TileMapView extends View {
         ht.setColor(Color.WHITE);
         ht.setTextSize(52f);
         ht.setFakeBoldText(true);
-        canvas.drawText("GPSHP 活动轨迹图", 56, 92, ht);
+        boolean workout = Workout.isWorkout(data.workoutType);
+        canvas.drawText(workout ? "GPSHP 运动轨迹图" : "GPSHP 活动轨迹图", 56, 92, ht);
         Paint hs = new Paint(Paint.ANTI_ALIAS_FLAG);
         hs.setColor(Color.parseColor("#FFEBEE"));
         hs.setTextSize(26f);
-        canvas.drawText((accountName == null ? "GPSHP 用户" : accountName)
+        canvas.drawText((workout ? Workout.label(data.workoutType) + "  ·  " : "")
+                + (accountName == null ? "GPSHP 用户" : accountName)
                 + (accountId != null && accountId.length() > 0 ? "  ·  " + accountId : "")
                 + "  ·  " + data.lastSaveTime, 56, 146, hs);
 
@@ -657,7 +659,8 @@ public class TileMapView extends View {
         render(canvas, w, mapH, pts, cLat, cLon, z,
                 pts.isEmpty() ? null : pts.get(pts.size() - 1), 0f,
                 true, accountName, accountId, gps, bei, "GPS+北斗",
-                "活动图 · " + (data.lastSaveTime.isEmpty() ? GpshpData.nowString() : data.lastSaveTime), true);
+                (workout ? Workout.label(data.workoutType) : "活动图") + " · "
+                        + (data.lastSaveTime.isEmpty() ? GpshpData.nowString() : data.lastSaveTime), true);
         canvas.restore();
 
         // 底部统计卡
@@ -673,9 +676,9 @@ public class TileMapView extends View {
         long dur = data.durationSeconds();
         String distStr = dist >= 1000 ? String.format(java.util.Locale.US, "%.2f km", dist / 1000) : String.format(java.util.Locale.US, "%.0f m", dist);
         String durStr = String.format(java.util.Locale.US, "%02d:%02d:%02d", dur / 3600, (dur % 3600) / 60, dur % 60);
-        String pace = dur > 0 && dist > 0
-                ? String.format(java.util.Locale.US, "%02d'%02d\"", (int) (dur / (dist / 1000)) / 60, (int) (dur / (dist / 1000)) % 60)
-                : "--'--\"";
+        long moving = data.movingSeconds();
+        String movingStr = Workout.formatHms(moving);
+        String pace = Workout.paceText(Workout.avgPaceSecPerKm(moving, dist));
 
         Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
         label.setColor(Color.parseColor("#757575"));
@@ -684,8 +687,13 @@ public class TileMapView extends View {
         value.setColor(Color.parseColor("#212121"));
         value.setTextSize(44f);
         value.setFakeBoldText(true);
-        String[] labels = {"总距离", "用时", "平均配速", "轨迹点数"};
-        String[] values = {distStr, durStr, pace, String.valueOf(pts.size())};
+        String kcalStr = String.format(java.util.Locale.US, "%.0f kcal", data.calories());
+        String[] labels = workout
+                ? new String[]{"总距离", "运动用时", "平均配速", "卡路里"}
+                : new String[]{"总距离", "用时", "平均配速", "轨迹点数"};
+        String[] values = workout
+                ? new String[]{distStr, movingStr, pace, kcalStr}
+                : new String[]{distStr, durStr, pace, String.valueOf(pts.size())};
         for (int i = 0; i < 4; i++) {
             float x = 56 + i * 252;
             canvas.drawText(labels[i], x, by + 80, label);
@@ -698,14 +706,25 @@ public class TileMapView extends View {
         String last = pts.isEmpty() ? "--" : String.format(java.util.Locale.US, "%.6f, %.6f", pts.get(pts.size() - 1).lat, pts.get(pts.size() - 1).lon);
         canvas.drawText("起点 WGS-84: " + first, 56, by + 215, foot);
         canvas.drawText("终点 WGS-84: " + last, 56, by + 250, foot);
-        canvas.drawText("定位来源：GPS / 北斗 / 网络（免费） · 红线为行走轨迹", 56, by + 285, foot);
         String altSrc = "BAROMETER".equals(data.altSource) ? "气压计" : "GPS/北斗";
         double curAlt = data.hasAltitudeData() ? pts.get(pts.size() - 1).alt : 0;
         String stepSrc = ("SENSOR".equals(data.stepSource) || "STEP_COUNTER".equals(data.stepSource)
                 || "STEP_DETECTOR".equals(data.stepSource)) ? "传感器" : "估算";
-        canvas.drawText(String.format(java.util.Locale.US,
-                "海拔 %.1f m（%s） · 累计爬升 +%.1f m · 步数 %d（%s）",
-                curAlt, altSrc, data.altitudeGainMeters(), data.steps, stepSrc), 56, by + 320, foot);
+        String typeLine = workout
+                ? "运动 " + Workout.label(data.workoutType)
+                        + (data.avgCadence() > 0 ? " · 步频 " + data.avgCadence() + " spm" : "")
+                        + (data.avgHr() > 0 ? " · 心率 均" + data.avgHr() + "/最大" + data.maxHr() : "")
+                : "定位来源：GPS / 北斗 / 网络（免费） · 红线为行走轨迹";
+        canvas.drawText(typeLine, 56, by + 285, foot);
+        foot.setTextSize(workout ? 21f : 24f);
+        canvas.drawText(workout
+                ? String.format(java.util.Locale.US,
+                        "卡路里 %.0f kcal · 海拔 %.1f m（%s） · 爬升 +%.1f m · 步数 %d（%s）",
+                        data.calories(), curAlt, altSrc, data.altitudeGainMeters(), data.steps, stepSrc)
+                : String.format(java.util.Locale.US,
+                        "海拔 %.1f m（%s） · 累计爬升 +%.1f m · 步数 %d（%s）",
+                        curAlt, altSrc, data.altitudeGainMeters(), data.steps, stepSrc), 56, by + 320, foot);
+        foot.setTextSize(24f);
         // 底图来源判定：导出区域瓦片缓存命中过半视为 OSM 底图，否则为离线经纬网格
         int tileTotal = 0, tileHit = 0;
         try {

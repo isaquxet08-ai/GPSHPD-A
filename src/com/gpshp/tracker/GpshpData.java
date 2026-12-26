@@ -19,11 +19,13 @@ import java.util.Locale;
  * ALT|SOURCE=BAROMETER|GNSS|P0_HPA=1013.25
  * POINT|时间戳ms|纬度|经度|海拔m|精度m|速度m/s|provider|星座|GPS星数|北斗星数|气压hPa|高度来源
  * ...
- * FOOTER|POINTS=n|DISTANCE_M=x|DURATION_S=y|START=t|END=t|ELEV_GAIN_M=x|ELEV_LOSS_M=x|MAX_ALT_M=x|MIN_ALT_M=x
- * v1.1 向后兼容：旧版 11 字段 POINT 行照常解析；新增字段缺省为 0 / GNSS。
+ * v1.2 运动模式：新增 WORKOUT 行、LAP 行，POINT 行末尾追加 hr|cadence，FOOTER 末尾追加运动统计。
+ * FOOTER|POINTS=n|DISTANCE_M=x|DURATION_S=y|ELEV_GAIN_M=x|ELEV_LOSS_M=x|MAX_ALT_M=x|MIN_ALT_M=x
+ *        |STEPS=n|STEP_SOURCE=...|START=t|END=t|WORKOUT=RUN|MOVING_S=x|CALORIES=x|AVG_HR=x|MAX_HR=x|AVG_CADENCE=x
+ * v1.1/v1.0 向后兼容：旧版 11/13 字段 POINT 行照常解析；新增字段缺省为 0 / GNSS / FREE。
  */
 public class GpshpData {
-    public static final String FORMAT_VERSION = "1.1";
+    public static final String FORMAT_VERSION = "1.2";
     public static final String COORD_SYSTEM = "WGS-84";
 
     public String accountName = "GPSHP 用户";
@@ -40,6 +42,27 @@ public class GpshpData {
     public final List<TrackPoint> points = new ArrayList<>();
     /** 全传感器原始读数汇总行（每 2 秒一条），与 .data 同文件保存。 */
     public final List<String> sensorRecords = new ArrayList<>();
+
+    /** v1.2 运动模式设置与统计。 */
+    public String workoutType = "FREE";
+    public String goalType = "NONE";
+    public double goalValue = 0;
+    public double weightKg = 60;
+    public boolean autoPause = false;
+    public boolean voiceAnnounce = true;
+    public long movingSeconds = 0;
+    public final List<Lap> laps = new ArrayList<>();
+
+    /** 计圈记录（自动每 1 km / 5 km / 400 m，或手动计圈）。 */
+    public static class Lap {
+        public int index;
+        public long startMs;
+        public long durationMs;
+        public double distanceM;
+        public int avgHr;
+        public int cadence;
+        public String kind = "auto";
+    }
 
     public static String nowString() {
         return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(new Date());
@@ -124,6 +147,22 @@ public class GpshpData {
         return Double.isNaN(m) ? 0 : m;
     }
 
+    /** 运动用时（不含暂停 / 自动暂停）；旧版文件没有 MOVING_S 时回退到总时长。 */
+    public long movingSeconds() {
+        if (movingSeconds > 0) return movingSeconds;
+        return durationSeconds();
+    }
+
+    public double calories() {
+        return Workout.estimateCalories(workoutType, points, weightKg);
+    }
+
+    public int avgHr() { return Workout.avgHr(points); }
+
+    public int maxHr() { return Workout.maxHr(points); }
+
+    public int avgCadence() { return Workout.avgCadence(points); }
+
     public boolean hasAltitudeData() {
         for (TrackPoint p : points) {
             if (p != null && Double.isFinite(p.alt) && Math.abs(p.alt) < 10000) return true;
@@ -142,6 +181,12 @@ public class GpshpData {
         sb.append("NAV|").append(navSystems).append('\n');
         sb.append("ALT|SOURCE=").append(altSource)
                 .append("|P0_HPA=").append(String.format(Locale.US, "%.2f", p0Hpa)).append('\n');
+        sb.append("WORKOUT|TYPE=").append(Workout.normalizeType(workoutType))
+                .append("|GOAL_TYPE=").append(Workout.normalizeGoal(goalType))
+                .append("|GOAL_VALUE=").append(String.format(Locale.US, "%.2f", goalValue))
+                .append("|WEIGHT_KG=").append(String.format(Locale.US, "%.1f", weightKg))
+                .append("|AUTO_PAUSE=").append(autoPause ? 1 : 0)
+                .append("|VOICE=").append(voiceAnnounce ? 1 : 0).append('\n');
         for (TrackPoint p : points) {
             sb.append("POINT|").append(p.time)
                     .append('|').append(String.format(Locale.US, "%.7f", p.lat))
@@ -154,9 +199,20 @@ public class GpshpData {
                     .append('|').append(p.gpsSats)
                     .append('|').append(p.beidouSats)
                     .append('|').append(String.format(Locale.US, "%.2f", p.pressureHpa))
-                    .append('|').append(esc(p.altSource)).append('\n');
+                    .append('|').append(esc(p.altSource))
+                    .append('|').append(p.hr)
+                    .append('|').append(p.cadence).append('\n');
         }
         for (String s : sensorRecords) sb.append(s).append('\n');
+        for (Lap l : laps) {
+            sb.append("LAP|").append(l.index)
+                    .append('|').append(l.startMs)
+                    .append('|').append(l.durationMs)
+                    .append('|').append(String.format(Locale.US, "%.1f", l.distanceM))
+                    .append('|').append(l.avgHr)
+                    .append('|').append(l.cadence)
+                    .append('|').append(esc(l.kind)).append('\n');
+        }
         sb.append("FOOTER|POINTS=").append(points.size())
                 .append("|DISTANCE_M=").append(String.format(Locale.US, "%.1f", totalDistanceMeters()))
                 .append("|DURATION_S=").append(durationSeconds())
@@ -167,7 +223,13 @@ public class GpshpData {
                 .append("|STEPS=").append(steps)
                 .append("|STEP_SOURCE=").append(stepSource)
                 .append("|START=").append(startTime)
-                .append("|END=").append(saveTime).append('\n');
+                .append("|END=").append(saveTime)
+                .append("|WORKOUT=").append(Workout.normalizeType(workoutType))
+                .append("|MOVING_S=").append(movingSeconds)
+                .append("|CALORIES=").append(String.format(Locale.US, "%.1f", calories()))
+                .append("|AVG_HR=").append(avgHr())
+                .append("|MAX_HR=").append(maxHr())
+                .append("|AVG_CADENCE=").append(avgCadence()).append('\n');
         return sb;
     }
 
@@ -211,6 +273,33 @@ public class GpshpData {
                             }
                         }
                         break;
+                    case "WORKOUT":
+                        for (int i = 1; i < f.length; i++) {
+                            try {
+                                if (f[i].startsWith("TYPE=")) data.workoutType = Workout.normalizeType(f[i].substring(5));
+                                else if (f[i].startsWith("GOAL_TYPE=")) data.goalType = Workout.normalizeGoal(f[i].substring(10));
+                                else if (f[i].startsWith("GOAL_VALUE=")) data.goalValue = Double.parseDouble(f[i].substring(11));
+                                else if (f[i].startsWith("WEIGHT_KG=")) data.weightKg = Double.parseDouble(f[i].substring(10));
+                                else if (f[i].startsWith("AUTO_PAUSE=")) data.autoPause = "1".equals(f[i].substring(11));
+                                else if (f[i].startsWith("VOICE=")) data.voiceAnnounce = "1".equals(f[i].substring(6));
+                            } catch (NumberFormatException ignored) { }
+                        }
+                        break;
+                    case "LAP":
+                        if (f.length >= 7) {
+                            try {
+                                Lap l = new Lap();
+                                l.index = parseInt(f[1]);
+                                l.startMs = parseLong(f[2]);
+                                l.durationMs = parseLong(f[3]);
+                                l.distanceM = Double.parseDouble(f[4]);
+                                l.avgHr = parseInt(f[5]);
+                                l.cadence = parseInt(f[6]);
+                                l.kind = f.length > 7 ? unesc(f[7]) : "auto";
+                                data.laps.add(l);
+                            } catch (NumberFormatException ignored) { }
+                        }
+                        break;
                     case "POINT":
                         if (f.length >= 5) {
                             try {
@@ -231,6 +320,8 @@ public class GpshpData {
                                 }
                                 if (f.length > 12 && f[12].length() > 0) p.altSource = unesc(f[12]);
                                 else p.altSource = data.altSource;
+                                if (f.length > 13) p.hr = parseInt(f[13]);
+                                if (f.length > 14) p.cadence = parseInt(f[14]);
                                 data.points.add(p);
                             } catch (NumberFormatException ignored) { }
                         }
@@ -240,8 +331,12 @@ public class GpshpData {
                         break;
                     case "FOOTER":
                         for (int i = 1; i < f.length; i++) {
-                            if (f[i].startsWith("STEPS=")) data.steps = parseInt(f[i].substring(6));
-                            else if (f[i].startsWith("STEP_SOURCE=")) data.stepSource = f[i].substring(12);
+                            try {
+                                if (f[i].startsWith("STEPS=")) data.steps = parseInt(f[i].substring(6));
+                                else if (f[i].startsWith("STEP_SOURCE=")) data.stepSource = f[i].substring(12);
+                                else if (f[i].startsWith("WORKOUT=")) data.workoutType = Workout.normalizeType(f[i].substring(8));
+                                else if (f[i].startsWith("MOVING_S=")) data.movingSeconds = parseLong(f[i].substring(9));
+                            } catch (NumberFormatException ignored) { }
                         }
                         break;
                     default:
@@ -253,7 +348,11 @@ public class GpshpData {
     }
 
     private static int parseInt(String s) {
-        try { return Integer.parseInt(s); } catch (Exception e) { return 0; }
+        try { return Integer.parseInt(s.trim()); } catch (Exception e) { return 0; }
+    }
+
+    private static long parseLong(String s) {
+        try { return Long.parseLong(s.trim()); } catch (Exception e) { return 0L; }
     }
 
     private static String esc(String s) {

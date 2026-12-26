@@ -16,6 +16,10 @@ public class TrackPoint {
     public double pressureHpa;
     /** v1.1 新增：高度来源 BAROMETER / GNSS。 */
     public String altSource = "GNSS";
+    /** v1.2 新增：心率（bpm，0 表示未连接心率设备）。 */
+    public int hr = 0;
+    /** v1.2 新增：步频（步/分钟，0 表示无数据）。 */
+    public int cadence = 0;
 
     public TrackPoint() {
         provider = "gps";
