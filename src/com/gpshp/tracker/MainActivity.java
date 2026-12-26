@@ -3098,6 +3098,7 @@ public class MainActivity extends Activity {
 
     // ===================== v1.9.4 插件系统 · JSON 声明式插件（内置「调试工具」） =====================
 
+    /** v1.9.9 JSON 插件列表：自定义滚动列表（已安装插件 / BETA/plugins 发现 / 加载与移除入口）。 */
     private void showJsonPluginDialog() {
         if (!PluginTrust.isSystemEnabled(this)) {
             new AlertDialog.Builder(this)
@@ -3115,67 +3116,139 @@ public class MainActivity extends Activity {
         for (JsonPlugin.Plugin p : list) {
             if (!p.builtin) users.add(p);
         }
-        // v1.9.7 发现 GPSHP/BETA/plugins/ 里的 .json（不自动加载，点击后才加载）
         final List<BetaDir.Entry> folder = BetaDir.listJsonPlugins(this);
-        final ArrayList<String> items = new ArrayList<>();
-        for (JsonPlugin.Plugin p : list) {
+        final boolean night = isNightPref();
+        final int cMain = Color.parseColor(night ? "#F5F5F5" : "#212121");
+        final int cSub = Color.parseColor(night ? "#BDBDBD" : "#616161");
+        final int cSection = Color.parseColor(night ? "#FFCC80" : "#8D4E00");
+        final int cAccent = Color.parseColor(night ? "#81D4FA" : "#1565C0");
+        final AlertDialog[] holder = new AlertDialog[1];
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(16), dp(4), dp(16), dp(8));
+
+        TextView intro = new TextView(this);
+        intro.setText("声明式 JSON 插件：不加载代码、不申请新权限。\n"
+                + "· debug：Activity 可移动调试窗口（底层全部采集信息）\n"
+                + "· overlay：按白名单字段显示应用内声明浮窗\n"
+                + "· control：受控面板（状态摘要 + 暂停 / 继续 / 计圈 / 停止），需逐项授权，授权绑定 JSON 内容指纹\n"
+                + "BETA 插件目录：" + BetaDir.locationDescription(this));
+        intro.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        intro.setTextColor(cSub);
+        intro.setLineSpacing(0f, 1.15f);
+        body.addView(intro);
+
+        // ---------- 分节一：已安装 JSON 插件 ----------
+        body.addView(pluginSectionHeader("已安装的 JSON 插件（" + list.size() + " 个）", cSection));
+        if (list.isEmpty()) {
+            TextView none = new TextView(this);
+            none.setText("没有已安装的 JSON 插件。");
+            none.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            none.setTextColor(cSub);
+            body.addView(none);
+        }
+        for (final JsonPlugin.Plugin p : list) {
             boolean isDebugWindow = JsonPlugin.TYPE_DEBUG.equals(p.type);
             boolean isControl = JsonPlugin.TYPE_CONTROL.equals(p.type);
             boolean open = debugOverlayShowing && debugOverlayPlugin != null
                     && debugOverlayPlugin.id.equals(p.id);
             boolean enabled = JsonPlugin.isEnabled(this, p.id);
+            String sub = (p.builtin ? "内置" : "已加载") + " · type=" + p.type + " · v" + p.version
+                    + " · " + (isDebugWindow ? "Activity 可移动调试窗口"
+                    : (isControl ? "受控面板（需逐项授权）" : "应用内声明浮窗"));
             String act;
-            if (!enabled) act = "已停用 · 点击查看";
-            else if (isDebugWindow) act = "打开 Activity 调试窗口";
-            else if (isControl) act = "打开受控面板" + (JsonPlugin.isGranted(this, p)
-                    ? "" : "（需授权）");
-            else act = open ? "浮窗已打开，点击关闭" : "打开声明浮窗";
-            items.add((p.builtin ? "内置" : "已加载") + " · " + p.name + " v" + p.version
-                    + "（" + act + "）");
-        }
-        for (BetaDir.Entry e : folder) {
-            JsonPlugin.Result fr = JsonPlugin.parse(e.content);
-            if (fr.ok()) {
-                items.add("BETA/plugins 发现 · " + e.name + "（" + fr.plugin.name + " v" + fr.plugin.version
-                        + " · " + fr.plugin.type + "）· 点击加载");
+            boolean active;
+            if (!enabled) {
+                act = "已停用";
+                active = false;
+            } else if (isDebugWindow) {
+                act = "打开";
+                active = true;
+            } else if (isControl) {
+                boolean granted = JsonPlugin.isGranted(this, p);
+                act = granted ? "打开" : "打开（需授权）";
+                active = granted;
             } else {
-                items.add("BETA/plugins 发现 · " + e.name + "（无效：" + fr.error + "）");
+                act = open ? "浮窗已打开" : "打开浮窗";
+                active = true;
             }
-        }
-        final int idxPick = list.size() + folder.size();
-        items.add("＋ 加载 JSON 插件文件…");
-        if (!users.isEmpty()) items.add("移除已加载的 JSON 插件…");
-        new AlertDialog.Builder(this)
-                .setTitle("JSON 插件 · " + Experimental.BADGE)
-                .setMessage("声明式 JSON 插件：不加载代码、不申请新权限。\n"
-                        + "· type = debug：打开 Activity 可移动调试窗口（内置「调试工具」，显示底层全部采集信息）；\n"
-                        + "· type = overlay：从白名单字段里选择并显示为应用内调试浮窗；\n"
-                        + "· type = control：受控面板（状态摘要 + 暂停 / 继续 / 计圈 / 停止），打开前需逐项授权，授权绑定 JSON 内容指纹。\n"
-                        + "内置「调试工具」默认已安装；启用 / 停用在「插件列表」里管理；插件系统关闭时全部不启用。\n"
-                        + "JSON 首部必须是对象（以 { 开头），gpshp_plugin = 1。\n"
-                        + "overlay 可用字段：" + JsonPlugin.fieldListText() + "\n"
-                        + "BETA 插件目录：" + BetaDir.locationDescription(this)
-                        + "（放入 .json 后重新打开本列表即可点击加载）")
-                .setItems(items.toArray(new String[0]), new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int which) {
-                        if (which < list.size()) {
-                            JsonPlugin.Plugin p = list.get(which);
+            body.addView(pluginListRow(p.name, sub, act, active, night, cMain, cSub, cAccent,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            if (holder[0] != null) holder[0].dismiss();
                             if (!JsonPlugin.isEnabled(MainActivity.this, p.id)) {
                                 showJsonPluginSettings(p);
                             } else {
                                 toggleJsonPlugin(p);
                             }
-                        } else if (which < idxPick) {
-                            handleBetaFolderPlugin(folder.get(which - list.size()));
-                        } else if (which == idxPick) {
-                            pickJsonPluginFile();
-                        } else {
+                        }
+                    }));
+        }
+
+        // ---------- 分节二：BETA/plugins 发现的文件 ----------
+        body.addView(pluginSectionHeader("BETA/plugins 发现的文件（" + folder.size() + " 个）", cSection));
+        if (folder.isEmpty()) {
+            TextView hint = new TextView(this);
+            hint.setText("把 .json 插件文件放进 BETA 插件目录后，重新打开本列表即可在此看到并点击加载。\n"
+                    + "目录：" + BetaDir.locationDescription(this));
+            hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            hint.setTextColor(cSub);
+            hint.setLineSpacing(0f, 1.15f);
+            hint.setPadding(0, dp(2), 0, dp(4));
+            body.addView(hint);
+        } else {
+            for (final BetaDir.Entry e : folder) {
+                JsonPlugin.Result fr = JsonPlugin.parse(e.content);
+                String sub = fr.ok()
+                        ? fr.plugin.name + " v" + fr.plugin.version + " · type=" + fr.plugin.type
+                        : "无效：" + fr.error;
+                body.addView(pluginListRow(e.name, sub, fr.ok() ? "加载" : "查看错误",
+                        fr.ok(), night, cMain, cSub, cAccent,
+                        new View.OnClickListener() {
+                            @Override public void onClick(View v) {
+                                if (holder[0] != null) holder[0].dismiss();
+                                handleBetaFolderPlugin(e);
+                            }
+                        }));
+            }
+        }
+
+        // ---------- 分节三：加载 / 移除入口 ----------
+        body.addView(pluginSectionHeader("加载 / 移除", cSection));
+        body.addView(pluginListRow("＋ 加载 JSON 插件文件…",
+                "通过系统文件选择器选择 .json（首部必须是对象，gpshp_plugin = 1）",
+                "选择", true, night, cMain, cSub, cAccent,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (holder[0] != null) holder[0].dismiss();
+                        pickJsonPluginFile();
+                    }
+                }));
+        if (!users.isEmpty()) {
+            body.addView(pluginListRow("移除已加载的 JSON 插件…",
+                    "共 " + users.size() + " 个用户加载的插件（不删除 BETA/plugins 里的文件）",
+                    "管理", false, night, cMain, cSub, cAccent,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            if (holder[0] != null) holder[0].dismiss();
                             showRemoveJsonPluginDialog(users);
                         }
+                    }));
+        }
+
+        ScrollView sc = new ScrollView(this);
+        sc.addView(body, new ScrollView.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("JSON 插件 · " + Experimental.BADGE)
+                .setView(sc)
+                .setPositiveButton("刷新", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        showJsonPluginDialog();
                     }
                 })
-                .setNegativeButton("关闭", null)
-                .show();
+                .setNegativeButton("关闭", null);
+        holder[0] = b.show();
     }
 
     /** v1.9.7 点击 BETA/plugins 发现的 JSON 插件：校验 → 安装 → 弹出已加载确认。 */
