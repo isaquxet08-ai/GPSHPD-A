@@ -1,0 +1,466 @@
+package com.gpshp.tracker;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * v1.9.4 实验性功能「插件系统（BETA）」的 JSON 声明式插件。
+ *
+ * 定位：
+ *  · 插件文件是纯 JSON 文本（第一个非空字符必须是 {），不加载任何代码 / dex / 脚本；
+ *  · 仅支持 type = "overlay"：由宿主在应用内渲染一个可移动的调试信息浮窗；
+ *  · 字段只能从宿主白名单里选择，内容全部由宿主提供，插件无法读取文件、网络或任意数据；
+ *  · 内置插件「调试工具」（id = debug_tool）默认安装，插件系统关闭时不启用；
+ *  · 插件系统（PluginTrust.isSystemEnabled）关闭时，所有 JSON 插件（含内置）都不启用。
+ *
+ * 插件 JSON 示例：
+ * {
+ *   "gpshp_plugin": 1,
+ *   "id": "debug_tool",
+ *   "name": "调试工具",
+ *   "version": "1.0",
+ *   "type": "overlay",
+ *   "overlay": { "title": "调试信息", "refresh_ms": 1000, "fields": ["time", "position"] }
+ * }
+ */
+public final class JsonPlugin {
+    private JsonPlugin() {}
+
+    public static final String KEY_SCHEMA = "gpshp_plugin";
+    public static final int SCHEMA_VERSION = 1;
+    public static final String TYPE_OVERLAY = "overlay";
+    public static final String BUILTIN_ID = "debug_tool";
+    public static final String BUILTIN_NAME = "调试工具";
+
+    /** 单个插件文件大小上限（UTF-8 字节）。 */
+    public static final int MAX_BYTES = 64 * 1024;
+    public static final int MAX_ID_LEN = 32;
+    public static final int MAX_NAME_LEN = 24;
+    public static final int MAX_TITLE_LEN = 20;
+    public static final int MAX_VERSION_LEN = 16;
+    public static final int MAX_FIELDS = 16;
+    public static final int DEFAULT_REFRESH_MS = 1000;
+    public static final int MIN_REFRESH_MS = 500;
+    public static final int MAX_REFRESH_MS = 5000;
+    /** 用户额外加载的 JSON 插件数量上限（内置调试工具不算）。 */
+    public static final int MAX_USER_PLUGINS = 8;
+
+    /** 用户加载的插件存储位置：独立偏好文件，不随备份导出。 */
+    public static final String PREF_NAME = "gpshp_json_plugins";
+    public static final String KEY_PREFIX = "plugin_";
+
+    /** 白名单调试字段（顺序即界面提示顺序）。 */
+    public static final String[] FIELD_KEYS = {
+            "time", "position", "accuracy", "satellites", "speed", "bearing",
+            "hr", "record", "points", "distance", "plugin_api", "nearby"
+    };
+
+    private static final String[] FIELD_LABELS = {
+            "时间", "最近定位", "定位精度", "卫星数", "速度", "罗盘方位",
+            "心率", "记录状态", "轨迹点数", "累计距离", "插件 API", "周围广播"
+    };
+
+    /** 校验后的插件。 */
+    public static final class Plugin {
+        public final String id;
+        public final String name;
+        public final String version;
+        public final String type;
+        public final String title;
+        public final int refreshMs;
+        public final String[] fields;
+        public final boolean builtin;
+        /** 原始 JSON 文本（用户加载的插件会原样保存，便于再次解析）。 */
+        public final String raw;
+
+        Plugin(String id, String name, String version, String type, String title,
+               int refreshMs, String[] fields, boolean builtin, String raw) {
+            this.id = id;
+            this.name = name;
+            this.version = version;
+            this.type = type;
+            this.title = title;
+            this.refreshMs = refreshMs;
+            this.fields = fields;
+            this.builtin = builtin;
+            this.raw = raw;
+        }
+    }
+
+    /** 解析结果：plugin 非空表示成功，否则 error 为原因。 */
+    public static final class Result {
+        public final Plugin plugin;
+        public final String error;
+
+        Result(Plugin plugin, String error) {
+            this.plugin = plugin;
+            this.error = error;
+        }
+
+        public boolean ok() {
+            return plugin != null;
+        }
+    }
+
+    private static Result fail(String error) {
+        return new Result(null, error);
+    }
+
+    // ===================== 纯逻辑：解析与校验 =====================
+
+    public static boolean isValidId(String id) {
+        if (id == null) return false;
+        int n = id.length();
+        if (n < 1 || n > MAX_ID_LEN) return false;
+        char first = id.charAt(0);
+        if (!(first >= 'a' && first <= 'z')) return false;
+        for (int i = 1; i < n; i++) {
+            char c = id.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    public static boolean isKnownField(String key) {
+        if (key == null) return false;
+        for (String k : FIELD_KEYS) {
+            if (k.equals(key)) return true;
+        }
+        return false;
+    }
+
+    public static int fieldIndex(String key) {
+        if (key == null) return -1;
+        for (int i = 0; i < FIELD_KEYS.length; i++) {
+            if (FIELD_KEYS[i].equals(key)) return i;
+        }
+        return -1;
+    }
+
+    public static String fieldLabel(String key) {
+        int i = fieldIndex(key);
+        return i < 0 ? "" : FIELD_LABELS[i];
+    }
+
+    public static String fieldListText() {
+        StringBuilder sb = new StringBuilder();
+        for (String k : FIELD_KEYS) {
+            if (sb.length() > 0) sb.append(" / ");
+            sb.append(k);
+        }
+        return sb.toString();
+    }
+
+    private static boolean isIntegral(Number n) {
+        if (n == null) return false;
+        if (n instanceof Long || n instanceof Integer) return true;
+        double d = n.doubleValue();
+        return !Double.isNaN(d) && !Double.isInfinite(d) && d == Math.rint(d);
+    }
+
+    /** 解析并校验插件 JSON。首部（第一个非空字符）必须是 {。 */
+    public static Result parse(String text) {
+        if (text == null) return fail("插件文件内容为空");
+        String t = text;
+        if (t.startsWith("\uFEFF")) t = t.substring(1);
+        t = t.trim();
+        if (t.isEmpty()) return fail("插件文件内容为空");
+        if (t.charAt(0) != '{') {
+            return fail("插件文件首部必须是 JSON 对象（第一个非空字符应为 {，不支持的格式）");
+        }
+        Map<String, Object> root;
+        try {
+            root = MiniJson.parseObject(t);
+        } catch (MiniJson.ParseException e) {
+            return fail("JSON 解析失败：" + e.getMessage());
+        }
+
+        Object sv = root.get(KEY_SCHEMA);
+        if (!(sv instanceof Number) || !isIntegral((Number) sv)
+                || ((Number) sv).intValue() != SCHEMA_VERSION) {
+            return fail("不支持的插件格式（需要 \"" + KEY_SCHEMA + "\": " + SCHEMA_VERSION + "）");
+        }
+
+        Object tv = root.get("type");
+        if (!(tv instanceof String)) return fail("缺少插件类型 type");
+        String type = ((String) tv).trim().toLowerCase(Locale.US);
+        if (!TYPE_OVERLAY.equals(type)) {
+            return fail("不支持的插件类型：" + tv + "（目前仅支持 " + TYPE_OVERLAY + " 调试浮窗）");
+        }
+
+        Object iv = root.get("id");
+        if (!(iv instanceof String) || !isValidId((String) iv)) {
+            return fail("插件 id 非法（需小写字母开头，只含 a-z 0-9 _，最长 " + MAX_ID_LEN + " 位）");
+        }
+        String id = (String) iv;
+
+        Object nv = root.get("name");
+        if (!(nv instanceof String)) return fail("缺少插件名称 name");
+        String name = ((String) nv).trim();
+        if (name.isEmpty()) return fail("插件名称不能为空");
+        if (name.length() > MAX_NAME_LEN) return fail("插件名称过长（最多 " + MAX_NAME_LEN + " 字）");
+
+        String version = "1.0";
+        Object vv = root.get("version");
+        if (vv != null) {
+            if (!(vv instanceof String) && !(vv instanceof Number)) {
+                return fail("version 必须是字符串或数字");
+            }
+            version = String.valueOf(vv).trim();
+            if (version.isEmpty()) version = "1.0";
+            if (version.length() > MAX_VERSION_LEN) {
+                return fail("version 过长（最多 " + MAX_VERSION_LEN + " 字符）");
+            }
+        }
+
+        Object ov = root.get("overlay");
+        if (!(ov instanceof Map)) return fail("缺少 overlay 配置");
+        Map<?, ?> overlay = (Map<?, ?>) ov;
+
+        String title = name;
+        Object ttl = overlay.get("title");
+        if (ttl != null) {
+            if (!(ttl instanceof String)) return fail("overlay.title 必须是字符串");
+            String s = ((String) ttl).trim();
+            if (!s.isEmpty()) title = s;
+            if (title.length() > MAX_TITLE_LEN) {
+                return fail("overlay.title 过长（最多 " + MAX_TITLE_LEN + " 字）");
+            }
+        }
+
+        int refresh = DEFAULT_REFRESH_MS;
+        Object rv = overlay.get("refresh_ms");
+        if (rv != null) {
+            if (!(rv instanceof Number) || !isIntegral((Number) rv)) {
+                return fail("overlay.refresh_ms 必须是整数");
+            }
+            long ms = ((Number) rv).longValue();
+            if (ms < MIN_REFRESH_MS) ms = MIN_REFRESH_MS;
+            if (ms > MAX_REFRESH_MS) ms = MAX_REFRESH_MS;
+            refresh = (int) ms;
+        }
+
+        Object fv = overlay.get("fields");
+        if (!(fv instanceof List) || ((List<?>) fv).isEmpty()) {
+            return fail("overlay.fields 必须是非空数组");
+        }
+        List<?> fl = (List<?>) fv;
+        if (fl.size() > MAX_FIELDS) {
+            return fail("overlay.fields 字段过多（最多 " + MAX_FIELDS + " 个）");
+        }
+        List<String> fields = new ArrayList<>();
+        for (Object o : fl) {
+            if (!(o instanceof String)) return fail("overlay.fields 只能包含字段名（字符串）");
+            String key = ((String) o).trim().toLowerCase(Locale.US);
+            if (!isKnownField(key)) continue;       // 未知字段忽略，保证向后兼容
+            if (!fields.contains(key)) fields.add(key);
+        }
+        if (fields.isEmpty()) {
+            return fail("overlay.fields 没有可用字段（可用字段：" + fieldListText() + "）");
+        }
+
+        Plugin plugin = new Plugin(id, name, version, TYPE_OVERLAY, title, refresh,
+                fields.toArray(new String[0]), BUILTIN_ID.equals(id), t);
+        return new Result(plugin, null);
+    }
+
+    // ===================== 纯逻辑：调试字段格式化 =====================
+
+    /** 宿主状态快照（全部来自本机，不包含任何网络或外部输入）。 */
+    public static final class Snapshot {
+        public long timeMs;
+        public boolean hasFix;
+        public double lat, lon;
+        public float accuracy, speed, bearing;
+        public int gpsSats, beidouSats;
+        public int hr, avgHr;
+        public boolean tracking, paused;
+        public int points;
+        public double distM;
+        public boolean pluginSystemOn;
+        public int pluginGrants;
+        public boolean nearbyBroadcasting;
+        public int nearbyRadiusM, nearbyPeers;
+    }
+
+    private static int normalizeBearing(float bearing) {
+        if (Float.isNaN(bearing) || Float.isInfinite(bearing)) return 0;
+        int b = Math.round(bearing);
+        return ((b % 360) + 360) % 360;
+    }
+
+    /** 按字段白名单生成一行调试文案；未知字段返回 null。 */
+    public static String formatField(String key, Snapshot s) {
+        if (key == null || s == null) return null;
+        switch (key) {
+            case "time":
+                return "时间 " + new SimpleDateFormat("HH:mm:ss", Locale.US)
+                        .format(new Date(s.timeMs > 0 ? s.timeMs : System.currentTimeMillis()));
+            case "position":
+                if (!s.hasFix) return "坐标 —（尚无定位）";
+                return String.format(Locale.US, "坐标 %.6f, %.6f", s.lat, s.lon);
+            case "accuracy":
+                if (!s.hasFix || s.accuracy <= 0) return "精度 —";
+                return String.format(Locale.US, "精度 ±%.1f m", s.accuracy);
+            case "satellites":
+                if (s.gpsSats + s.beidouSats <= 0) return "卫星 —";
+                return String.format(Locale.US, "卫星 GPS %d · 北斗 %d", s.gpsSats, s.beidouSats);
+            case "speed":
+                if (!s.hasFix) return "速度 —";
+                return String.format(Locale.US, "速度 %.1f m/s", s.speed);
+            case "bearing":
+                return String.format(Locale.US, "罗盘方位 %d°", normalizeBearing(s.bearing));
+            case "hr":
+                if (s.hr <= 0) return "心率 —（未连接）";
+                if (s.avgHr > 0) {
+                    return String.format(Locale.US, "心率 %d bpm · 平均 %d", s.hr, s.avgHr);
+                }
+                return String.format(Locale.US, "心率 %d bpm", s.hr);
+            case "record":
+                return "记录 " + (!s.tracking ? "未开始" : (s.paused ? "已暂停" : "记录中"));
+            case "points":
+                return String.format(Locale.US, "轨迹点 %d", s.points);
+            case "distance":
+                if (s.distM < 0) return "距离 —";
+                if (s.distM < 1000.0) {
+                    return String.format(Locale.US, "距离 %.0f m", s.distM);
+                }
+                return String.format(Locale.US, "距离 %.2f km", s.distM / 1000.0);
+            case "plugin_api":
+                if (!s.pluginSystemOn) return "插件 API 已关闭";
+                return String.format(Locale.US, "插件 API 已开放 · 已授权 %d 个", s.pluginGrants);
+            case "nearby":
+                if (!s.nearbyBroadcasting) {
+                    return String.format(Locale.US, "周围广播 未开启（范围 %d m）", s.nearbyRadiusM);
+                }
+                return String.format(Locale.US, "周围广播 已开启 · %d m · 发现 %d 台",
+                        s.nearbyRadiusM, s.nearbyPeers);
+            default:
+                return null;
+        }
+    }
+
+    /** 按插件声明的字段顺序拼出浮窗文本。 */
+    public static String format(Plugin p, Snapshot s) {
+        if (p == null || s == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (String key : p.fields) {
+            String line = formatField(key, s);
+            if (line == null) continue;
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(line);
+        }
+        return sb.toString();
+    }
+
+    // ===================== Android 侧：内置插件与存储 =====================
+
+    public static String readAll(InputStream in, int maxBytes) throws IOException {
+        if (in == null) throw new IOException("无法打开插件文件");
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int total = 0, n;
+        while ((n = in.read(buf)) > 0) {
+            total += n;
+            if (total > maxBytes) {
+                throw new IOException("插件文件过大（上限 " + (maxBytes / 1024) + " KB）");
+            }
+            bos.write(buf, 0, n);
+        }
+        return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    /** 读取内置插件「调试工具」（res/raw/debug_tool_plugin.json）；异常返回 null。 */
+    public static Plugin builtin(Context ctx) {
+        if (ctx == null) return null;
+        InputStream in = null;
+        try {
+            in = ctx.getResources().openRawResource(R.raw.debug_tool_plugin);
+            String text = readAll(in, MAX_BYTES);
+            Result r = parse(text);
+            return r.ok() ? r.plugin : null;
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (in != null) try { in.close(); } catch (Throwable ignored) { }
+        }
+    }
+
+    private static SharedPreferences prefs(Context ctx) {
+        return ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+    }
+
+    /** 已加载的用户 JSON 插件（不含内置调试工具）。 */
+    public static List<Plugin> userPlugins(Context ctx) {
+        List<Plugin> out = new ArrayList<>();
+        if (ctx == null) return out;
+        Map<String, ?> all = prefs(ctx).getAll();
+        for (Map.Entry<String, ?> e : all.entrySet()) {
+            String k = e.getKey();
+            if (k == null || !k.startsWith(KEY_PREFIX)) continue;
+            Object v = e.getValue();
+            if (!(v instanceof String)) continue;
+            Result r = parse((String) v);
+            if (!r.ok() || r.plugin.builtin) continue;
+            if (!k.equals(KEY_PREFIX + r.plugin.id)) continue;
+            out.add(r.plugin);
+        }
+        return out;
+    }
+
+    /** 已装插件总列表：内置「调试工具」排第一，其后是用户加载的 JSON 插件。 */
+    public static List<Plugin> installed(Context ctx) {
+        List<Plugin> out = new ArrayList<>();
+        Plugin b = builtin(ctx);
+        if (b != null) out.add(b);
+        out.addAll(userPlugins(ctx));
+        return out;
+    }
+
+    public static int installedCount(Context ctx) {
+        int n = builtin(ctx) != null ? 1 : 0;
+        return n + userPlugins(ctx).size();
+    }
+
+    /**
+     * 保存用户加载的 JSON 插件：成功返回 null，失败返回原因。
+     * 不允许覆盖内置插件 id；数量上限 MAX_USER_PLUGINS。
+     */
+    public static String install(Context ctx, Result r) {
+        if (ctx == null) return "上下文为空";
+        if (r == null || !r.ok()) return r == null ? "解析结果为空" : r.error;
+        Plugin p = r.plugin;
+        if (BUILTIN_ID.equals(p.id)) return "id「" + BUILTIN_ID + "」是内置插件保留的，不能被覆盖";
+        if (!isValidId(p.id)) return "插件 id 非法";
+        SharedPreferences sp = prefs(ctx);
+        String key = KEY_PREFIX + p.id;
+        boolean exists = sp.contains(key);
+        if (!exists && userPlugins(ctx).size() >= MAX_USER_PLUGINS) {
+            return "已加载的 JSON 插件过多（最多 " + MAX_USER_PLUGINS + " 个）";
+        }
+        boolean ok = sp.edit().putString(key, p.raw).commit();
+        if (!ok) return "保存插件失败";
+        RawLogger.write(ctx, "EVENT", "JSON_PLUGIN_LOAD|id=" + p.id + "|fields=" + p.fields.length);
+        return null;
+    }
+
+    /** 移除用户加载的 JSON 插件；内置插件不可移除。 */
+    public static boolean remove(Context ctx, String id) {
+        if (ctx == null || id == null || BUILTIN_ID.equals(id)) return false;
+        boolean ok = prefs(ctx).edit().remove(KEY_PREFIX + id).commit();
+        if (ok) RawLogger.write(ctx, "EVENT", "JSON_PLUGIN_REMOVE|id=" + id);
+        return ok;
+    }
+}

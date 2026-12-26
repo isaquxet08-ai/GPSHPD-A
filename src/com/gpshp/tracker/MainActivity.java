@@ -26,6 +26,7 @@ import android.text.TextUtils;
 import android.text.style.ForegroundColorSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -59,6 +60,7 @@ public class MainActivity extends Activity {
     private static final int REQ_GPX_IMPORT = 105;
     private static final int REQ_RESTORE_ZIP = 106;
     private static final int REQ_NEARBY_PERMS = 107;
+    private static final int REQ_JSON_PLUGIN = 108;
     /** 桌面长按图标快捷方式「开始记录」的启动 action。 */
     public static final String ACTION_START_RECORD = "com.gpshp.tracker.action.START_RECORD";
 
@@ -78,8 +80,35 @@ public class MainActivity extends Activity {
     private TextView tvNearbyIntro, tvNearbyMy, tvNearbyStatus, tvNearbyTitle, tvNearbyPeers;
     private Button btnNearbyToggle, btnNearbyRadius;
     // v1.9.3 实验性功能 · 插件系统（默认关闭；关闭时网关组件禁用，API 完全不可用）
-    private Button btnPluginToggle, btnPluginManage;
+    private Button btnPluginToggle, btnPluginManage, btnPluginJson;
     private TextView tvPluginState;
+    // v1.9.4 插件系统 · JSON 声明式插件（内置「调试工具」默认安装，插件系统关闭时不启用）
+    private View debugOverlay;
+    private TextView tvDebugOverlayContent;
+    private JsonPlugin.Plugin debugOverlayPlugin;
+    private boolean debugOverlayShowing = false;
+    private final android.os.Handler debugOverlayHandler = new android.os.Handler();
+    private final Runnable debugOverlayTick = new Runnable() {
+        @Override public void run() {
+            if (!debugOverlayShowing) return;
+            try {
+                updateDebugOverlayText();
+            } catch (Throwable t) {
+                RawLogger.error(MainActivity.this, "DEBUG_OVERLAY_TICK", t);
+            }
+            if (debugOverlayShowing) {
+                int ms = debugOverlayPlugin == null
+                        ? JsonPlugin.DEFAULT_REFRESH_MS : debugOverlayPlugin.refreshMs;
+                debugOverlayHandler.postDelayed(this, ms);
+            }
+        }
+    };
+    // 调试快照所需的最近定位 / 卫星 / 周围设备数（仅本机内存，不落盘）
+    private boolean debugHasFix = false;
+    private double debugLat = 0, debugLon = 0;
+    private float debugAccuracy = 0, debugSpeed = 0;
+    private int debugGpsSats = 0, debugBeidouSats = 0;
+    private int nearbyPeerCount = 0;
     private NearbyRadio nearbyRadio;
     private boolean nearbyBroadcasting = false;
     private boolean nearbyPanelShowing = false;
@@ -212,6 +241,16 @@ public class MainActivity extends Activity {
                 int gps = intent.getIntExtra("gps", 0);
                 int bei = intent.getIntExtra("beidou", 0);
                 String provider = intent.getStringExtra("provider");
+                // v1.9.4 调试工具快照（仅本机内存）
+                debugHasFix = TileMapView.isValidGeo(lat, lon);
+                if (debugHasFix) {
+                    debugLat = lat;
+                    debugLon = lon;
+                    debugGpsSats = gps;
+                    debugBeidouSats = bei;
+                    debugAccuracy = intent.getFloatExtra("acc", 0f);
+                    debugSpeed = intent.getFloatExtra("speed", 0f);
+                }
                 int count = intent.getIntExtra("count", -1);
                 lastAlt = intent.getDoubleExtra("alt", lastAlt);
                 lastElevGain = intent.getDoubleExtra("elevGain", lastElevGain);
@@ -1829,6 +1868,8 @@ public class MainActivity extends Activity {
             handleGpxImport(data.getData());
         } else if (req == REQ_RESTORE_ZIP && res == RESULT_OK && data != null && data.getData() != null) {
             handleRestoreZip(data.getData());
+        } else if (req == REQ_JSON_PLUGIN && res == RESULT_OK && data != null && data.getData() != null) {
+            handleJsonPluginImport(data.getData());
         }
     }
 
@@ -1849,7 +1890,7 @@ public class MainActivity extends Activity {
             nearbyPanel = null;
             tvNearbyIntro = tvNearbyMy = tvNearbyStatus = tvNearbyTitle = tvNearbyPeers = null;
             btnNearbyToggle = btnNearbyRadius = null;
-            btnPluginToggle = btnPluginManage = null;
+            btnPluginToggle = btnPluginManage = btnPluginJson = null;
             tvPluginState = null;
         }
         if (rootLayout != null) {
@@ -2407,6 +2448,16 @@ public class MainActivity extends Activity {
         tvPluginState.setTextColor(Color.parseColor(night ? "#E0E0E0" : "#424242"));
         box.addView(tvPluginState);
 
+        // v1.9.4 JSON 声明式插件：内置「调试工具」默认安装，插件系统关闭时不启用
+        btnPluginJson = nearbySmallButton("JSON 插件（" + JsonPlugin.installedCount(this) + "）", night);
+        btnPluginJson.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btnPluginJson.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showJsonPluginDialog(); }
+        });
+        LinearLayout.LayoutParams jlp = new LinearLayout.LayoutParams(MATCH_PARENT, dp(38));
+        jlp.setMargins(0, dp(2), 0, dp(2));
+        box.addView(btnPluginJson, jlp);
+
         box.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                 v.setPadding(dp(12), dp(8), dp(12), dp(10) + insets.getSystemWindowInsetBottom());
@@ -2427,6 +2478,7 @@ public class MainActivity extends Activity {
     private void stopNearbySession() {
         nearbyHandler.removeCallbacks(nearbyTick);
         nearbyBroadcasting = false;
+        nearbyPeerCount = 0;
         lastNearbySentPayload = null;
         lastNearbySentAtMs = 0L;
         if (nearbyRadio != null) {
@@ -2586,6 +2638,7 @@ public class MainActivity extends Activity {
         double[] loc = myRecentLocation();
         boolean myHasLoc = TileMapView.isValidGeo(loc[0], loc[1]);
         List<NearbyRadio.Peer> peers = nearbyRadio.peers(loc[0], loc[1], myHasLoc);
+        nearbyPeerCount = peers.size();
         if (tvNearbyPeers != null) {
             if (peers.isEmpty()) {
                 tvNearbyPeers.setText("暂未发现周围的 GPSHP 设备。\n对方需开启「向周围广播」并处于其广播半径内。");
@@ -2646,18 +2699,21 @@ public class MainActivity extends Activity {
                 : Color.parseColor(night ? "#2C2C2C" : "#FFFFFF"));
         int n = PluginTrust.count(this);
         if (btnPluginManage != null) btnPluginManage.setText("授权插件（" + n + "）");
+        if (btnPluginJson != null) btnPluginJson.setText("JSON 插件（" + JsonPlugin.installedCount(this) + "）");
         if (tvPluginState != null) {
             tvPluginState.setText(on
-                    ? "API 已对 " + n + " 个已授权插件开放；网关组件已启用。关闭后立即断开，已绑定插件的后续调用全部被拒。"
-                    : "API 已关闭：网关组件禁用，其他应用无法绑定或调用。");
+                    ? "API 已对 " + n + " 个已授权插件开放；网关组件已启用。内置「调试工具」已启用，点「JSON 插件」打开；可加载 JSON 声明式插件。"
+                    : "API 已关闭：网关组件禁用。内置「调试工具」与已加载的 JSON 插件均不启用。");
         }
     }
 
     private void togglePluginSystem() {
         if (PluginTrust.isSystemEnabled(this)) {
             PluginTrust.setEnabled(this, false);
+            // v1.9.4 插件系统关闭：立即收起调试浮窗，JSON 插件（含内置调试工具）不再启用
+            hideDebugOverlay();
             refreshPluginUi();
-            Toast.makeText(this, "插件系统已关闭：API 已禁用，已绑定插件的后续调用立即失效",
+            Toast.makeText(this, "插件系统已关闭：API 已禁用，已绑定插件的后续调用立即失效；调试工具与 JSON 插件已停用",
                     Toast.LENGTH_LONG).show();
             return;
         }
@@ -2666,12 +2722,14 @@ public class MainActivity extends Activity {
                 .setMessage("开启后，只有你在「授权插件」里逐个授权的第三方 App 才能通过受控网关：\n\n"
                         + "· 读取记录状态摘要（不含坐标、不含轨迹文件）\n"
                         + "· 控制已开始的记录：暂停 / 继续 / 计圈 / 停止并保存\n\n"
+                        + "同时启用默认安装的内置 JSON 插件「调试工具」（可移动调试浮窗，只显示本机调试字段），"
+                        + "也可加载其他 JSON 声明式插件（不加载代码）。\n\n"
                         + "插件不能启动新记录，不能读取坐标或历史轨迹。关闭插件系统或实验性功能后网关组件立即禁用，所有调用被拒。")
                 .setPositiveButton("开启", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) {
                         PluginTrust.setEnabled(MainActivity.this, true);
                         refreshPluginUi();
-                        Toast.makeText(MainActivity.this, "插件系统已开启：还需在「授权插件」里授权具体 App",
+                        Toast.makeText(MainActivity.this, "插件系统已开启：内置「调试工具」已启用，可在「JSON 插件」里打开",
                                 Toast.LENGTH_LONG).show();
                     }
                 })
@@ -2795,6 +2853,299 @@ public class MainActivity extends Activity {
         b.show();
     }
 
+    // ===================== v1.9.4 插件系统 · JSON 声明式插件（内置「调试工具」） =====================
+
+    private void showJsonPluginDialog() {
+        if (!PluginTrust.isSystemEnabled(this)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("JSON 插件 · " + Experimental.BADGE)
+                    .setMessage("插件系统未开启。\n\n内置插件「调试工具」默认已安装，但在插件系统关闭状态下不启用；已加载的 JSON 插件同样不启用。\n\n请先开启「插件系统」。")
+                    .setPositiveButton("去开启", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int which) { togglePluginSystem(); }
+                    })
+                    .setNegativeButton("关闭", null)
+                    .show();
+            return;
+        }
+        final List<JsonPlugin.Plugin> list = JsonPlugin.installed(this);
+        final List<JsonPlugin.Plugin> users = new ArrayList<>();
+        for (JsonPlugin.Plugin p : list) {
+            if (!p.builtin) users.add(p);
+        }
+        final ArrayList<String> items = new ArrayList<>();
+        for (JsonPlugin.Plugin p : list) {
+            boolean open = debugOverlayShowing && debugOverlayPlugin != null
+                    && debugOverlayPlugin.id.equals(p.id);
+            items.add((p.builtin ? "内置" : "已加载") + " · " + p.name + " v" + p.version
+                    + "（" + (open ? "浮窗已打开，点击关闭" : "点击打开") + "）");
+        }
+        items.add("＋ 加载 JSON 插件文件…");
+        if (!users.isEmpty()) items.add("移除已加载的 JSON 插件…");
+        new AlertDialog.Builder(this)
+                .setTitle("JSON 插件 · " + Experimental.BADGE)
+                .setMessage("声明式 JSON 插件：不加载代码、不申请新权限，只能从白名单字段里选择并显示为可移动调试浮窗。"
+                        + "内置「调试工具」默认已安装；插件系统关闭时全部不启用。\n"
+                        + "JSON 首部必须是对象（以 { 开头），gpshp_plugin = 1，type = overlay。\n"
+                        + "可用字段：" + JsonPlugin.fieldListText())
+                .setItems(items.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        if (which < list.size()) {
+                            toggleJsonPlugin(list.get(which));
+                        } else if (which == list.size()) {
+                            pickJsonPluginFile();
+                        } else {
+                            showRemoveJsonPluginDialog(users);
+                        }
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void pickJsonPluginFile() {
+        if (!PluginTrust.isSystemEnabled(this)) {
+            Toast.makeText(this, "插件系统未开启，不能加载 JSON 插件", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "application/json", "text/plain", "application/octet-stream"
+        });
+        try {
+            startActivityForResult(i, REQ_JSON_PLUGIN);
+        } catch (Throwable t) {
+            Toast.makeText(this, "无法打开文件选择器：" + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void handleJsonPluginImport(Uri uri) {
+        if (uri == null) return;
+        if (!PluginTrust.isSystemEnabled(this)) {
+            Toast.makeText(this, "插件系统未开启，不能加载 JSON 插件", Toast.LENGTH_LONG).show();
+            return;
+        }
+        JsonPlugin.Plugin loaded = null;
+        String err = null;
+        InputStream in = null;
+        try {
+            in = getContentResolver().openInputStream(uri);
+            String text = JsonPlugin.readAll(in, JsonPlugin.MAX_BYTES);
+            JsonPlugin.Result r = JsonPlugin.parse(text);
+            if (!r.ok()) throw new IOException(r.error);
+            String saveErr = JsonPlugin.install(this, r);
+            if (saveErr != null) throw new IOException(saveErr);
+            loaded = r.plugin;
+        } catch (Throwable t) {
+            err = t.getMessage() == null ? t.toString() : t.getMessage();
+        } finally {
+            if (in != null) try { in.close(); } catch (Throwable ignored) { }
+        }
+        if (err != null || loaded == null) {
+            RawLogger.error(this, "JSON_PLUGIN_LOAD_FAILED", new Exception(String.valueOf(err)));
+            new AlertDialog.Builder(this)
+                    .setTitle("加载插件失败")
+                    .setMessage(String.valueOf(err))
+                    .setPositiveButton("知道了", null)
+                    .show();
+            return;
+        }
+        refreshPluginUi();
+        final JsonPlugin.Plugin p = loaded;
+        new AlertDialog.Builder(this)
+                .setTitle("已加载插件「" + p.name + "」")
+                .setMessage("id：" + p.id + "\n版本：" + p.version + "\n类型：" + p.type
+                        + "（仅调试浮窗）\n浮窗标题：" + p.title + "\n字段 " + p.fields.length
+                        + " 个 · 刷新 " + p.refreshMs + " ms\n\n声明式 JSON 插件，不执行任何外部代码。")
+                .setPositiveButton("打开调试浮窗", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) { showDebugOverlay(p); }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void showRemoveJsonPluginDialog(final List<JsonPlugin.Plugin> users) {
+        if (users == null || users.isEmpty()) return;
+        String[] labels = new String[users.size()];
+        for (int i = 0; i < users.size(); i++) {
+            labels[i] = users.get(i).name + "（" + users.get(i).id + "）";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("移除已加载的 JSON 插件")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        JsonPlugin.Plugin p = users.get(which);
+                        if (JsonPlugin.remove(MainActivity.this, p.id)) {
+                            if (debugOverlayShowing && debugOverlayPlugin != null
+                                    && p.id.equals(debugOverlayPlugin.id)) {
+                                hideDebugOverlay();
+                            }
+                            refreshPluginUi();
+                            Toast.makeText(MainActivity.this, "已移除「" + p.name + "」",
+                                    Toast.LENGTH_SHORT).show();
+                        } else {
+                            Toast.makeText(MainActivity.this, "移除失败", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void toggleJsonPlugin(final JsonPlugin.Plugin p) {
+        if (p == null) return;
+        if (!PluginTrust.isSystemEnabled(this)) {
+            Toast.makeText(this, "插件系统未开启，「" + p.name + "」不启用", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (debugOverlayShowing && debugOverlayPlugin != null && debugOverlayPlugin.id.equals(p.id)) {
+            hideDebugOverlay();
+            Toast.makeText(this, "已关闭「" + p.name + "」浮窗", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        showDebugOverlay(p);
+    }
+
+    /** 显示可移动的调试浮窗（应用内浮层，不申请系统悬浮窗权限）。 */
+    private void showDebugOverlay(final JsonPlugin.Plugin p) {
+        if (rootHost == null || p == null) return;
+        if (!PluginTrust.isSystemEnabled(this)) {
+            Toast.makeText(this, "插件系统未开启，「" + p.name + "」不启用", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (debugOverlay != null && rootHost.indexOfChild(debugOverlay) >= 0) {
+            rootHost.removeView(debugOverlay);
+        }
+        debugOverlayHandler.removeCallbacks(debugOverlayTick);
+        debugOverlayPlugin = p;
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.parseColor("#E6222222"));
+        box.setPadding(dp(10), dp(6), dp(8), dp(8));
+        box.setElevation(dp(6));
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = new TextView(this);
+        title.setText(p.name + " · " + p.title);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(Color.WHITE);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        titleRow.addView(title, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
+
+        TextView close = new TextView(this);
+        close.setText("×");
+        close.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        close.setTextColor(Color.parseColor("#FFCDD2"));
+        close.setPadding(dp(12), dp(0), dp(6), dp(2));
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { hideDebugOverlay(); }
+        });
+        titleRow.addView(close);
+        box.addView(titleRow);
+
+        tvDebugOverlayContent = new TextView(this);
+        tvDebugOverlayContent.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        tvDebugOverlayContent.setTypeface(Typeface.MONOSPACE);
+        tvDebugOverlayContent.setTextColor(Color.parseColor("#E0F2F1"));
+        tvDebugOverlayContent.setLineSpacing(0f, 1.15f);
+        tvDebugOverlayContent.setText(JsonPlugin.format(p, buildDebugSnapshot()));
+        box.addView(tvDebugOverlayContent);
+
+        // 拖动：按下记录初始边距和手指位置，移动时夹在 rootHost 范围内
+        final int[] startMargin = new int[2];
+        final float[] downRaw = new float[2];
+        box.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, MotionEvent ev) {
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
+                if (lp == null) return false;
+                switch (ev.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        startMargin[0] = lp.leftMargin;
+                        startMargin[1] = lp.topMargin;
+                        downRaw[0] = ev.getRawX();
+                        downRaw[1] = ev.getRawY();
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        int maxX = Math.max(0, rootHost.getWidth() - v.getWidth());
+                        int maxY = Math.max(0, rootHost.getHeight() - v.getHeight());
+                        int nx = startMargin[0] + (int) (ev.getRawX() - downRaw[0]);
+                        int ny = startMargin[1] + (int) (ev.getRawY() - downRaw[1]);
+                        lp.leftMargin = Math.max(0, Math.min(maxX, nx));
+                        lp.topMargin = Math.max(0, Math.min(maxY, ny));
+                        lp.gravity = Gravity.TOP | Gravity.START;
+                        v.setLayoutParams(lp);
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        });
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(250), WRAP_CONTENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.setMargins(dp(12), dp(56), 0, 0);
+        debugOverlay = box;
+        rootHost.addView(box, lp);
+        box.bringToFront();
+        debugOverlayShowing = true;
+        debugOverlayHandler.postDelayed(debugOverlayTick, p.refreshMs);
+        Toast.makeText(this, "已打开「" + p.name + "」（可按住拖动）", Toast.LENGTH_SHORT).show();
+    }
+
+    private void hideDebugOverlay() {
+        debugOverlayShowing = false;
+        debugOverlayHandler.removeCallbacks(debugOverlayTick);
+        if (debugOverlay != null && rootHost != null) rootHost.removeView(debugOverlay);
+        debugOverlay = null;
+        tvDebugOverlayContent = null;
+        debugOverlayPlugin = null;
+    }
+
+    private void updateDebugOverlayText() {
+        if (!debugOverlayShowing || debugOverlayPlugin == null || tvDebugOverlayContent == null) return;
+        if (!PluginTrust.isSystemEnabled(this)) {
+            hideDebugOverlay();
+            return;
+        }
+        tvDebugOverlayContent.setText(JsonPlugin.format(debugOverlayPlugin, buildDebugSnapshot()));
+    }
+
+    private JsonPlugin.Snapshot buildDebugSnapshot() {
+        JsonPlugin.Snapshot s = new JsonPlugin.Snapshot();
+        s.timeMs = System.currentTimeMillis();
+        s.hasFix = debugHasFix;
+        s.lat = debugLat;
+        s.lon = debugLon;
+        s.accuracy = debugAccuracy;
+        s.speed = debugSpeed;
+        s.gpsSats = debugGpsSats;
+        s.beidouSats = debugBeidouSats;
+        s.hr = lastHr;
+        s.avgHr = lastAvgHr;
+        s.tracking = tracking;
+        s.paused = paused;
+        s.points = loadedData.points.size();
+        s.distM = lastDistM >= 0 ? lastDistM
+                : (loadedData.points.size() > 1 ? loadedData.totalDistanceMeters() : 0);
+        s.pluginSystemOn = PluginTrust.isSystemEnabled(this);
+        s.pluginGrants = PluginTrust.count(this);
+        s.bearing = lastBearing;
+        s.nearbyBroadcasting = nearbyBroadcasting;
+        s.nearbyRadiusM = nearbyRadiusM;
+        s.nearbyPeers = nearbyPeerCount;
+        return s;
+    }
+
     @Override protected void onResume() {
         super.onResume();
         tvStatus.setText("存储位置：" + TrackStore.locationDescription(this));
@@ -2806,6 +3157,16 @@ public class MainActivity extends Activity {
         }
         // v1.9.3 回到前台时再同步一次插件网关组件状态（外部改动 / 系统恢复后保持关闭即禁用）
         PluginTrust.syncState(this);
+        // v1.9.4 插件系统关闭时调试浮窗不得继续显示；仍开启则恢复刷新
+        if (debugOverlayShowing) {
+            if (!PluginTrust.isSystemEnabled(this)) {
+                hideDebugOverlay();
+            } else if (debugOverlayPlugin != null) {
+                updateDebugOverlayText();
+                debugOverlayHandler.removeCallbacks(debugOverlayTick);
+                debugOverlayHandler.postDelayed(debugOverlayTick, debugOverlayPlugin.refreshMs);
+            }
+        }
         autoTileHandler.removeCallbacks(autoTileTick);
         autoTileHandler.postDelayed(autoTileTick, 900);
     }
@@ -2814,6 +3175,8 @@ public class MainActivity extends Activity {
         autoTileHandler.removeCallbacks(autoTileTick);
         // v1.9.1 实验性功能：离开页面 / 切后台 / 锁屏时自动停止广播与扫描（默认关闭，避免忘关）
         if (nearbyPanelShowing) hideNearbyPanel();
+        // v1.9.4 切后台时暂停调试浮窗刷新（回到前台若插件系统仍开启则自动恢复）
+        debugOverlayHandler.removeCallbacks(debugOverlayTick);
         // 切到后台 / 锁屏 / 按 Home 时静默保存一次，覆盖同一个 .data 文件，不反复新建
         if (tracking) {
             try {
@@ -2895,8 +3258,11 @@ public class MainActivity extends Activity {
                                 boolean e = !exp;
                                 sp.edit().putBoolean(Experimental.PREF_MASTER, e).apply();
                                 if (!e && nearbyPanelShowing) hideNearbyPanel();
-                                // v1.9.3 关闭实验性功能总开关时强制关闭插件系统并禁用网关组件
-                                if (!e) PluginTrust.setEnabled(MainActivity.this, false);
+                                // v1.9.3/1.9.4 关闭实验性功能总开关时强制关闭插件系统并禁用网关组件，同时收起调试浮窗
+                                if (!e) {
+                                    PluginTrust.setEnabled(MainActivity.this, false);
+                                    hideDebugOverlay();
+                                }
                                 if (nearbyPanelShowing) refreshPluginUi();
                                 applyExperimentalEntry();
                                 applyTheme();
@@ -3810,6 +4176,7 @@ public class MainActivity extends Activity {
         autoTileHandler.removeCallbacks(autoTileTick);
         gpsWatchHandler.removeCallbacksAndMessages(null);
         nearbyHandler.removeCallbacksAndMessages(null);
+        debugOverlayHandler.removeCallbacksAndMessages(null);
         if (nearbyRadio != null) {
             try { nearbyRadio.stopBroadcast(); } catch (Throwable ignored) { }
             try { nearbyRadio.stopScan(); } catch (Throwable ignored) { }

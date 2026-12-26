@@ -1,0 +1,26 @@
+{
+  "gpshp_plugin": 1,
+  "id": "debug_tool",
+  "name": "调试工具",
+  "version": "1.0",
+  "type": "overlay",
+  "description": "在屏幕顶部显示可移动的实时调试信息浮窗。默认安装；插件系统关闭时不启用。",
+  "overlay": {
+    "title": "调试信息",
+    "refresh_ms": 1000,
+    "fields": [
+      "time",
+      "position",
+      "accuracy",
+      "satellites",
+      "speed",
+      "bearing",
+      "hr",
+      "record",
+      "points",
+      "distance",
+      "plugin_api",
+      "nearby"
+    ]
+  }
+}

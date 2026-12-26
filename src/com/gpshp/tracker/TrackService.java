@@ -820,6 +820,9 @@ public class TrackService extends Service {
         Intent b = new Intent(ACTION_LOCATION);
         b.putExtra("lat", p.lat);
         b.putExtra("lon", p.lon);
+        // v1.9.4 调试工具浮窗需要精度与速度（只在本机广播，不落盘、不外传）
+        b.putExtra("acc", p.accuracy);
+        b.putExtra("speed", p.speed);
         float heading = sensors.hasCompass() ? sensors.getAzimuthDeg()
                 : (loc.hasBearing() ? loc.getBearing() : 0f);
         b.putExtra("bearing", heading);
