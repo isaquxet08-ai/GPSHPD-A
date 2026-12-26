@@ -34,7 +34,8 @@ import javax.crypto.spec.SecretKeySpec;
  * v1.8.0 可选小米 / 华米老款私有协议：用户本地导入 32 位 auth key 后，对小米手环 3–6 / 部分华米设备
  *        执行 Huami 经典 AES-128-ECB 挑战应答认证（服务 fee1、特征 00000009-...），认证成功后订阅 0x2A37
  *        并写 0x2A39 = 15 01 01 启动连续心率。密钥只保存在本机，不联网、不上传、不写入日志。
- *        手环 7（Zepp OS）及 7 Pro / 8 / 9 / 10、红米 / 小米手表的新协议不在本类范围，优先用官方「心率广播」。
+ *        手环 7（Zepp OS）及 7 Pro / 8 / 9 / 9 Pro / 10、红米 / 小米手表的新协议不在本类范围，优先用官方「心率广播」。
+ * v1.8.1 小米手环 9 Pro 自 2025-10 固件起新增「蓝牙心率广播」，走标准 0x180D 即可，无需密钥。
  */
 public class BleHrClient {
     public interface Listener {
@@ -632,6 +633,12 @@ public class BleHrClient {
         return rssi < 0 && rssi >= -127;
     }
 
+    private static String compactName(String name) {
+        if (name == null) return "";
+        return name.trim().toLowerCase(java.util.Locale.ROOT)
+                .replace(" ", "").replace("-", "").replace("_", "");
+    }
+
     /**
      * v1.7.3 粗略识别小米 / 红米设备的蓝牙广播名（Mi Band / Xiaomi Smart Band / Redmi Watch 等）。
      * 仅用于扫描列表提示，不影响扫描范围、绑定或连接。
@@ -640,9 +647,33 @@ public class BleHrClient {
         if (name == null) return false;
         String t = name.trim();
         if (t.isEmpty() || UNNAMED_DEVICE.equals(t)) return false;
-        String n = t.toLowerCase(java.util.Locale.ROOT).replace(" ", "").replace("-", "").replace("_", "");
+        String n = compactName(name);
         return n.contains("miband") || n.contains("mismartband") || n.contains("miwatch")
                 || n.contains("xiaomi") || n.contains("redmi");
+    }
+
+    /**
+     * v1.8.1 识别小米手环 9 Pro（含 "Smart Band 9 Pro" / "Mi Band 9 Pro" / "小米手环 9 Pro"）。
+     * 9 Pro 自 2025-10 固件起支持标准蓝牙心率广播，不需要老款 Huami 密钥。
+     */
+    public static boolean isXiaomiBand9ProName(String name) {
+        String n = compactName(name);
+        if (n.isEmpty() || UNNAMED_DEVICE.equals(name == null ? "" : name.trim())) return false;
+        return n.contains("band9pro") || n.contains("手环9pro");
+    }
+
+    /**
+     * v1.8.1 仅小米手环 3–6 / Mi Smart Band 3–6 才提示填写 Huami 经典 auth key；
+     * 手环 7 / 8 / 9 / 9 Pro / 10、红米手表等较新型号应使用「蓝牙心率广播」，不提示密钥。
+     */
+    public static boolean isHuamiLegacyKeyName(String name) {
+        String n = compactName(name);
+        if (n.isEmpty()) return false;
+        if (!n.contains("miband") && !n.contains("mismartband")) return false;
+        for (int gen = 3; gen <= 6; gen++) {
+            if (n.contains("miband" + gen) || n.contains("mismartband" + gen)) return true;
+        }
+        return false;
     }
 
     /**

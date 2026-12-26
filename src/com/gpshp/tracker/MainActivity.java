@@ -1936,7 +1936,8 @@ public class MainActivity extends Activity {
 
         TextView tvHint = new TextView(this);
         tvHint.setText("· 心率设备优先使用标准 BLE「心率广播」（心率带，或 Garmin / Polar / Coros / 华为 / 小米 / 红米等开启心率广播的手表手环）；扫描列表里带 [心率广播] 标记的优先显示，点选并确认才会绑定，开始运动后自动连接，断线自动重连。\n"
-                + "· 小米 / 红米手环：新款的「心率广播」在「小米运动健康」→ 设备 → 运动心率广播 / 心率广播 开启一次即可，之后使用 GPSHP 不需要官方 App 常驻，也不需要联网或账号授权。\n"
+                + "· 小米手环 9 Pro：先把固件升级到 2025 年 10 月及以后版本，再在手环「设置 → 蓝牙心率广播」开启一次即可，不需要密钥；之后使用 GPSHP 不需要官方 App 常驻，也不需要联网或账号授权。开启广播后请先断开 / 强停「小米运动健康」的蓝牙连接，避免抢占。\n"
+                + "· 其他小米 / 红米手环：在手环「设置 → 蓝牙心率广播」（或「小米运动健康 → 设备 → 心率广播」）开启；手环 7 / 8 / 9 / 9 Pro / 10 等新款均无需填写密钥。\n"
                 + "· 老款小米手环 3–6 / 部分华米设备：绑定后点「小米/华米手环密钥」，填入 32 位 auth key（官方 App 绑定后可提取），本地离线认证后读取实时心率；密钥只存本机，不联网不上传。\n"
                 + "· 没有计步传感器时步频按速度估算；卡路里按体重与运动距离/速度估算。\n"
                 + "· 跳绳：手机放口袋或手持均可，用加速度计峰值估次数与频次；室内无 GPS 也能记录，停止后保存为不含轨迹点的 .data。\n"
@@ -2098,11 +2099,14 @@ public class MainActivity extends Activity {
         if (bindingText != null) updateHrBindingText(bindingText);
         if (mapView != null) mapView.clearHrCompanion();
         RawLogger.write(this, "EVENT", "BLE_HR_BOUND|name=" + n + "|address=" + addr);
-        boolean needKeyHint = BleHrClient.isXiaomiName(n)
+        boolean needKeyHint = BleHrClient.isHuamiLegacyKeyName(n)
                 && BleHrClient.normalizeAuthKey(spBind.getString("hr_auth_key", "")) == null;
+        boolean band9ProHint = BleHrClient.isXiaomiBand9ProName(n);
+        String extraHint = needKeyHint
+                ? "\n如为不支持心率广播的老款，请在「更多功能 → 心率设备」或运动模式里点「小米/华米手环密钥」填入 32 位密钥"
+                : (band9ProHint ? "\n小米手环 9 Pro 请先将固件升级到 2025 年 10 月及以后版本，并在手环「设置 → 蓝牙心率广播」开启；不需要密钥" : "");
         Toast.makeText(this, "已绑定 " + (n.isEmpty() || BleHrClient.UNNAMED_DEVICE.equals(n) ? addr : n)
-                + "，开始运动后自动连接"
-                + (needKeyHint ? "\n如为不支持心率广播的老款，请在「更多功能 → 心率设备」或运动模式里点「小米/华米手环密钥」填入 32 位密钥" : ""),
+                + "，开始运动后自动连接" + extraHint,
                 Toast.LENGTH_LONG).show();
         if (tracking) {
             startService(new Intent(MainActivity.this, TrackService.class)
@@ -2156,7 +2160,8 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("小米/华米手环密钥（老款可选）")
                 .setMessage("适用：不支持心率广播的小米手环 3–6、部分华米 / Amazfit 设备。\n"
-                        + "密钥为 32 位十六进制字符（16 字节），从官方 App 绑定信息中提取；如手环 8/9/10 已开启「心率广播」则无需填写。\n"
+                        + "密钥为 32 位十六进制字符（16 字节），从官方 App 绑定信息中提取。\n"
+                        + "小米手环 7 / 8 / 9 / 9 Pro / 10 及红米手表等新款无需填写，请直接使用「蓝牙心率广播」。\n"
                         + "只保存在本机，不联网、不上传、不写入日志和 .data。\n"
                         + "当前设备：" + hrBindingSummary())
                 .setView(wrap)
@@ -2250,8 +2255,10 @@ public class MainActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         sb.append(shownName).append("  [").append(item.advertisesHr ? "心率广播" : "未声明心率广播").append("]");
         sb.append("\n").append(item.address).append(" · 信号 ").append(item.rssi).append(" dBm");
-        if (!item.advertisesHr && BleHrClient.isXiaomiName(item.name)) {
-            sb.append("\n小米 / 红米设备：请先在官方 App 开启「心率广播」再连接");
+        if (!item.advertisesHr && BleHrClient.isXiaomiBand9ProName(item.name)) {
+            sb.append("\n小米手环 9 Pro：请将固件升级到 2025 年 10 月及以后版本，并在手环「设置 → 蓝牙心率广播」开启（不需要密钥）");
+        } else if (!item.advertisesHr && BleHrClient.isXiaomiName(item.name)) {
+            sb.append("\n小米 / 红米设备：请在「手环 设置 → 蓝牙心率广播」或「小米运动健康 → 设备 → 心率广播」开启");
         }
         return sb.toString();
     }
@@ -2318,6 +2325,9 @@ public class MainActivity extends Activity {
                                 .setMessage("设备：" + shownName + "\n地址：" + addr
                                         + (item.advertisesHr ? "\n广播：已声明标准心率服务 0x180D"
                                                 : "\n广播：未声明 0x180D（连接后仍会尝试发现心率服务）")
+                                        + (!item.advertisesHr && BleHrClient.isXiaomiBand9ProName(item.name)
+                                                ? "\n提示：9 Pro 需在固件 2025-10 及以后版本的手环「设置 → 蓝牙心率广播」中开启，不需要密钥"
+                                                : "")
                                         + "\n\n如果不是你的手环 / 手表 / 心率带，请点「取消」，不会绑定。")
                                 .setPositiveButton("绑定该设备", new DialogInterface.OnClickListener() {
                                     @Override public void onClick(DialogInterface dd, int ww) {
@@ -2350,7 +2360,7 @@ public class MainActivity extends Activity {
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
             @Override public void run() {
                 if (scanClient != null) { try { scanClient.stopScan(); } catch (Throwable ignored) { } }
-                if (dlg.isShowing()) dlg.setTitle("扫描已停止 · " + hrBindingSummary() + "（带[心率广播]的设备优先显示；小米/红米手环请先在官方 App 开启心率广播）");
+                if (dlg.isShowing()) dlg.setTitle("扫描已停止 · " + hrBindingSummary() + "（带[心率广播]的设备优先显示；小米手环 9 Pro 请在手环「设置 → 蓝牙心率广播」开启）");
             }
         }, 10000);
     }
