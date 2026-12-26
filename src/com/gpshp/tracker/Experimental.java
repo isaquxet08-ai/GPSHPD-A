@@ -25,6 +25,7 @@ public final class Experimental {
     public static final String BADGE = "BETA";
 
     public static final String ID_NEARBY = "nearby";
+    public static final String ID_PLUGIN = "plugin";
 
     /** 容器顶部风险提示。 */
     public static final String WARN_NOTE =
@@ -55,7 +56,12 @@ public final class Experimental {
     private static final Module[] MODULES = {
             new Module(ID_NEARBY, "向周围广播自己",
                     "通过蓝牙 BLE 广播昵称、最近位置、运动状态与范围半径（默认 50 米）；附近同样打开本页的 GPSHP 设备会在地图上以彩色箭头 + 名字显示。",
-                    true, false)
+                    true, false),
+            // 插件系统需要在使用插件期间保持开启（不随离开页面停止），因此 sessionOnly=false；
+            // 仍然默认关闭，且关闭时网关组件禁用、API 完全不可用。
+            new Module(ID_PLUGIN, "插件系统",
+                    "允许已授权的第三方 App 通过受控网关读取记录状态摘要（不含坐标），并控制已开始的记录（暂停 / 继续 / 计圈 / 停止）。默认关闭；关闭时网关组件禁用，API 完全不可用；插件不能启动新记录、不能读取轨迹或坐标。",
+                    false, false)
     };
 
     public static Module[] modules() {

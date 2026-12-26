@@ -850,6 +850,7 @@ public class TrackService extends Service {
         b.putExtra("goalReached", goalReached);
         b.putExtra("jumps", jumpsTotal);
         b.setPackage(getPackageName());
+        publishPluginSnapshot();
         try { sendBroadcast(b); } catch (Throwable t) { RawLogger.error(this, "BROADCAST_LOCATION_FAILED", t); }
         // 不再在画红线/采点过程中自动写盘：仅在停止记录、切到后台或用户主动点保存时保存
     }
@@ -1366,6 +1367,7 @@ public class TrackService extends Service {
         paused = false;
         autoPaused = false;
         lastActiveMs = 0;
+        publishPluginSnapshot();
         syncRuntimeToData();
         RawLogger.write(this, "EVENT", "STOP|save=" + save + "|points=" + data.points.size()
                 + "|workout=" + data.workoutType + "|movingS=" + (movingMs / 1000L)
@@ -1415,7 +1417,34 @@ public class TrackService extends Service {
         try { sendBroadcast(b); } catch (Throwable ignored) { }
     }
 
+    // v1.9.3 插件网关状态快照（只读摘要，不含坐标 / 轨迹文件；与插件网关同进程）
+    static volatile boolean sRunning = false;
+    static volatile boolean sPaused = false;
+    static volatile String sWorkoutType = "";
+    static volatile long sDistM = 0;
+    static volatile long sMovingS = 0;
+    static volatile int sPoints = 0;
+    static volatile int sHr = 0;
+    static volatile int sAvgHr = 0;
+    static volatile double sKcal = 0;
+
+    /** 刷新插件状态快照（在状态变化与每次位置广播后调用）。 */
+    private void publishPluginSnapshot() {
+        try {
+            sRunning = running;
+            sPaused = paused;
+            sWorkoutType = data.workoutType == null ? "" : data.workoutType;
+            sDistM = totalDistM;
+            sMovingS = movingMs / 1000L;
+            sPoints = data.points.size();
+            sHr = currentHr;
+            sAvgHr = hrCount > 0 ? (int) Math.round(hrSum / (double) hrCount) : 0;
+            sKcal = kcalTotal;
+        } catch (Throwable ignored) { }
+    }
+
     private void broadcastStatus(String msg) {
+        publishPluginSnapshot();
         Intent b = new Intent(ACTION_STATUS);
         b.putExtra("message", msg);
         b.putExtra("paused", paused);
@@ -1432,6 +1461,9 @@ public class TrackService extends Service {
             voice = null;
         }
         if (running) stopTracking(true);
+        sRunning = false;
+        sPaused = false;
+        sHr = 0;
         RawLogger.flushNow();
         super.onDestroy();
     }

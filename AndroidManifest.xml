@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.gpshp.tracker"
-    android:versionCode="28"
-    android:versionName="1.9.2">
+    android:versionCode="29"
+    android:versionName="1.9.3">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
 
@@ -48,6 +48,10 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <!-- v1.9.3 实验性功能 · 插件系统：发现声明了插件标记的第三方 App -->
+        <intent>
+            <action android:name="com.gpshp.tracker.action.PLUGIN" />
+        </intent>
     </queries>
 
     <application
@@ -77,5 +81,16 @@
             android:exported="false"
             android:foregroundServiceType="location"
             android:stopWithTask="false" />
+
+        <!-- v1.9.3 实验性功能 · 插件系统网关（BETA）：默认禁用（enabled=false），
+             仅当用户在实验性功能中开启插件系统时才由应用启用；关闭即禁用，外部无法绑定。 -->
+        <service
+            android:name=".PluginGatewayService"
+            android:exported="true"
+            android:enabled="false">
+            <intent-filter>
+                <action android:name="com.gpshp.tracker.action.PLUGIN_GATEWAY" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

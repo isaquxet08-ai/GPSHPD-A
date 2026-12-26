@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -44,6 +45,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 
 public class MainActivity extends Activity {
@@ -75,6 +77,9 @@ public class MainActivity extends Activity {
     private LinearLayout nearbyPanel;
     private TextView tvNearbyIntro, tvNearbyMy, tvNearbyStatus, tvNearbyTitle, tvNearbyPeers;
     private Button btnNearbyToggle, btnNearbyRadius;
+    // v1.9.3 实验性功能 · 插件系统（默认关闭；关闭时网关组件禁用，API 完全不可用）
+    private Button btnPluginToggle, btnPluginManage;
+    private TextView tvPluginState;
     private NearbyRadio nearbyRadio;
     private boolean nearbyBroadcasting = false;
     private boolean nearbyPanelShowing = false;
@@ -629,6 +634,8 @@ public class MainActivity extends Activity {
         applyTheme();
         applySimpleMode();
         applyExperimentalEntry();
+        // v1.9.3 同步插件网关组件状态：总开关或插件系统开关关闭时保持禁用（API 不暴露）
+        PluginTrust.syncState(this);
         handleStartIntent(getIntent());
         if (needOnboard) {
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
@@ -1842,6 +1849,8 @@ public class MainActivity extends Activity {
             nearbyPanel = null;
             tvNearbyIntro = tvNearbyMy = tvNearbyStatus = tvNearbyTitle = tvNearbyPeers = null;
             btnNearbyToggle = btnNearbyRadius = null;
+            btnPluginToggle = btnPluginManage = null;
+            tvPluginState = null;
         }
         if (rootLayout != null) {
             rootLayout.setBackgroundColor(Color.parseColor(night ? "#121212" : "#F5F5F5"));
@@ -2255,6 +2264,7 @@ public class MainActivity extends Activity {
         nearbyHandler.removeCallbacks(nearbyTick);
         nearbyHandler.post(nearbyTick);
         refreshNearbyUi();
+        refreshPluginUi();
     }
 
     private void buildNearbyPanel() {
@@ -2353,7 +2363,49 @@ public class MainActivity extends Activity {
         tvNearbyPeers.setText("正在扫描…");
         ScrollView sc = new ScrollView(this);
         sc.addView(tvNearbyPeers, new ScrollView.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
-        box.addView(sc, new LinearLayout.LayoutParams(MATCH_PARENT, dp(92)));
+        box.addView(sc, new LinearLayout.LayoutParams(MATCH_PARENT, dp(84)));
+
+        // ---- 实验项 2：插件系统（v1.9.3，BETA，默认关闭；关闭时网关组件禁用，API 完全不可用）----
+        Experimental.Module pluginModule = Experimental.find(Experimental.ID_PLUGIN);
+        TextView pluginHeader = new TextView(this);
+        pluginHeader.setText(Experimental.moduleHeader(pluginModule));
+        pluginHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        pluginHeader.setTypeface(null, Typeface.BOLD);
+        pluginHeader.setTextColor(Color.parseColor(night ? "#FFCC80" : "#8D4E00"));
+        pluginHeader.setPadding(0, dp(6), 0, 0);
+        box.addView(pluginHeader);
+
+        TextView tvPluginIntro = new TextView(this);
+        tvPluginIntro.setText("受控网关：仅允许已授权插件读取记录状态摘要（不含坐标、不含轨迹），并控制已开始的记录（暂停 / 继续 / 计圈 / 停止）。插件不能启动新记录。默认关闭；关闭时网关组件禁用，其他应用无法绑定或调用。");
+        tvPluginIntro.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10);
+        tvPluginIntro.setTextColor(Color.parseColor(night ? "#BDBDBD" : "#616161"));
+        tvPluginIntro.setLineSpacing(0f, 1.1f);
+        box.addView(tvPluginIntro);
+
+        LinearLayout pluginRow = new LinearLayout(this);
+        pluginRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnPluginToggle = nearbySmallButton("插件系统：已关闭", night);
+        btnPluginToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btnPluginToggle.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { togglePluginSystem(); }
+        });
+        btnPluginManage = nearbySmallButton("授权插件", night);
+        btnPluginManage.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btnPluginManage.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showPluginManageDialog(); }
+        });
+        LinearLayout.LayoutParams pl1 = new LinearLayout.LayoutParams(0, dp(38), 1.3f);
+        pl1.setMargins(0, dp(4), dp(6), dp(2));
+        pluginRow.addView(btnPluginToggle, pl1);
+        LinearLayout.LayoutParams pl2 = new LinearLayout.LayoutParams(0, dp(38), 1f);
+        pl2.setMargins(0, dp(4), 0, dp(2));
+        pluginRow.addView(btnPluginManage, pl2);
+        box.addView(pluginRow);
+
+        tvPluginState = new TextView(this);
+        tvPluginState.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10);
+        tvPluginState.setTextColor(Color.parseColor(night ? "#E0E0E0" : "#424242"));
+        box.addView(tvPluginState);
 
         box.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
@@ -2573,6 +2625,176 @@ public class MainActivity extends Activity {
         refreshNearbyUi();
     }
 
+    // ===================== v1.9.3 实验性功能 · 插件系统（BETA，默认关闭） =====================
+
+    /** 插件发现候选项（插件 App 在清单中声明 action = PluginApi.PLUGIN_DISCOVER_ACTION）。 */
+    private static final class PluginCandidate {
+        String pkg;
+        String label;
+        String sig;
+        boolean authorized;
+        int caps;
+    }
+
+    private void refreshPluginUi() {
+        if (btnPluginToggle == null) return;
+        boolean night = isNightPref();
+        boolean on = PluginTrust.isSystemEnabled(this);
+        btnPluginToggle.setText(on ? "插件系统：已开启（点击关闭）" : "插件系统：已关闭（点击开启）");
+        btnPluginToggle.setTextColor(on ? Color.WHITE : Color.parseColor(night ? "#E0E0E0" : "#424242"));
+        btnPluginToggle.setBackgroundColor(on ? Color.parseColor("#2E7D32")
+                : Color.parseColor(night ? "#2C2C2C" : "#FFFFFF"));
+        int n = PluginTrust.count(this);
+        if (btnPluginManage != null) btnPluginManage.setText("授权插件（" + n + "）");
+        if (tvPluginState != null) {
+            tvPluginState.setText(on
+                    ? "API 已对 " + n + " 个已授权插件开放；网关组件已启用。关闭后立即断开，已绑定插件的后续调用全部被拒。"
+                    : "API 已关闭：网关组件禁用，其他应用无法绑定或调用。");
+        }
+    }
+
+    private void togglePluginSystem() {
+        if (PluginTrust.isSystemEnabled(this)) {
+            PluginTrust.setEnabled(this, false);
+            refreshPluginUi();
+            Toast.makeText(this, "插件系统已关闭：API 已禁用，已绑定插件的后续调用立即失效",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("开启插件系统（BETA）")
+                .setMessage("开启后，只有你在「授权插件」里逐个授权的第三方 App 才能通过受控网关：\n\n"
+                        + "· 读取记录状态摘要（不含坐标、不含轨迹文件）\n"
+                        + "· 控制已开始的记录：暂停 / 继续 / 计圈 / 停止并保存\n\n"
+                        + "插件不能启动新记录，不能读取坐标或历史轨迹。关闭插件系统或实验性功能后网关组件立即禁用，所有调用被拒。")
+                .setPositiveButton("开启", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        PluginTrust.setEnabled(MainActivity.this, true);
+                        refreshPluginUi();
+                        Toast.makeText(MainActivity.this, "插件系统已开启：还需在「授权插件」里授权具体 App",
+                                Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showPluginManageDialog() {
+        final List<PluginCandidate> list = new ArrayList<>();
+        try {
+            PackageManager pm = getPackageManager();
+            Intent probe = new Intent(PluginApi.PLUGIN_DISCOVER_ACTION);
+            List<ResolveInfo> ris = pm.queryIntentActivities(probe, 0);
+            HashSet<String> seen = new HashSet<>();
+            if (ris != null) {
+                for (ResolveInfo ri : ris) {
+                    if (ri == null || ri.activityInfo == null) continue;
+                    String pkg = ri.activityInfo.packageName;
+                    if (pkg == null || pkg.equals(getPackageName()) || !seen.add(pkg)) continue;
+                    if (!PluginApi.isValidPackageName(pkg)) continue;
+                    String sig = PluginTrust.signingSha256(this, pkg);
+                    if (sig.isEmpty()) continue;
+                    PluginCandidate c = new PluginCandidate();
+                    c.pkg = pkg;
+                    c.label = String.valueOf(ri.loadLabel(pm));
+                    c.sig = sig;
+                    PluginTrust.Grant g = PluginTrust.grantFor(this, pkg);
+                    c.authorized = PluginTrust.grantUsable(g, sig);
+                    c.caps = c.authorized ? g.caps : 0;
+                    list.add(c);
+                }
+            }
+        } catch (Throwable t) {
+            RawLogger.error(this, "PLUGIN_SCAN", t);
+        }
+        if (list.isEmpty()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("授权插件（" + PluginTrust.count(this) + "）")
+                    .setMessage("未发现已安装的插件应用。\n\n插件 App 需在清单中声明：\n"
+                            + "action = " + PluginApi.PLUGIN_DISCOVER_ACTION + "\n\n"
+                            + "授权记录按「包名 + 签名证书」绑定；插件换签名后授权自动失效。"
+                            + "协议说明见开源目录 PLUGIN_API.md。")
+                    .setPositiveButton("确定", null)
+                    .show();
+            return;
+        }
+        String[] labels = new String[list.size()];
+        for (int i = 0; i < list.size(); i++) {
+            PluginCandidate c = list.get(i);
+            labels[i] = c.label + "（" + (c.authorized
+                    ? "已授权：" + PluginApi.capsSummary(c.caps) : "未授权") + "）";
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("授权插件（" + PluginTrust.count(this) + "）")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        showPluginCapDialog(list.get(which));
+                    }
+                })
+                .setNegativeButton("关闭", null);
+        if (PluginTrust.count(this) > 0) {
+            b.setNeutralButton("撤销全部", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int which) {
+                    PluginTrust.revokeAll(MainActivity.this);
+                    refreshPluginUi();
+                    Toast.makeText(MainActivity.this, "已撤销全部插件授权", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+        b.show();
+    }
+
+    private void showPluginCapDialog(final PluginCandidate c) {
+        final String[] capLabels = {
+                "读取记录状态摘要（不含坐标）",
+                "控制已开始的记录（暂停 / 继续 / 计圈 / 停止）"
+        };
+        final boolean[] checked = new boolean[]{
+                c.authorized && (c.caps & PluginApi.CAP_STATUS) != 0,
+                c.authorized && (c.caps & PluginApi.CAP_CONTROL) != 0
+        };
+        if (!c.authorized) checked[0] = true; // 默认只勾选只读状态，控制能力需用户手动勾选
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle(c.label)
+                .setMessage("包名：" + c.pkg + "\n签名指纹（SHA-256 前 16 位）：" + PluginTrust.shortSig(c.sig)
+                        + "\n\n授权绑定此签名；插件更新换签名后授权自动失效。"
+                        + "插件系统关闭时，下面这些能力全部不可用。")
+                .setMultiChoiceItems(capLabels, checked, new DialogInterface.OnMultiChoiceClickListener() {
+                    @Override public void onClick(DialogInterface d, int which, boolean isChecked) {
+                        checked[which] = isChecked;
+                    }
+                })
+                .setPositiveButton("保存授权", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        int mask = (checked[0] ? PluginApi.CAP_STATUS : 0)
+                                | (checked[1] ? PluginApi.CAP_CONTROL : 0);
+                        if (mask == 0) {
+                            PluginTrust.revoke(MainActivity.this, c.pkg);
+                            Toast.makeText(MainActivity.this, "未勾选任何能力，已撤销该插件授权",
+                                    Toast.LENGTH_LONG).show();
+                        } else if (PluginTrust.authorize(MainActivity.this, c.pkg, c.sig, mask)) {
+                            Toast.makeText(MainActivity.this,
+                                    "已授权「" + c.label + "」：" + PluginApi.capsSummary(mask),
+                                    Toast.LENGTH_LONG).show();
+                        } else {
+                            Toast.makeText(MainActivity.this, "授权失败：无法读取插件签名", Toast.LENGTH_LONG).show();
+                        }
+                        refreshPluginUi();
+                    }
+                })
+                .setNegativeButton("取消", null);
+        if (c.authorized) {
+            b.setNeutralButton("撤销授权", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int which) {
+                    PluginTrust.revoke(MainActivity.this, c.pkg);
+                    refreshPluginUi();
+                    Toast.makeText(MainActivity.this, "已撤销「" + c.label + "」的授权", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+        b.show();
+    }
+
     @Override protected void onResume() {
         super.onResume();
         tvStatus.setText("存储位置：" + TrackStore.locationDescription(this));
@@ -2582,6 +2804,8 @@ public class MainActivity extends Activity {
         if (getSharedPreferences(PREF, MODE_PRIVATE).getBoolean("onboarding_done", false)) {
             ensurePermissions();
         }
+        // v1.9.3 回到前台时再同步一次插件网关组件状态（外部改动 / 系统恢复后保持关闭即禁用）
+        PluginTrust.syncState(this);
         autoTileHandler.removeCallbacks(autoTileTick);
         autoTileHandler.postDelayed(autoTileTick, 900);
     }
@@ -2671,6 +2895,9 @@ public class MainActivity extends Activity {
                                 boolean e = !exp;
                                 sp.edit().putBoolean(Experimental.PREF_MASTER, e).apply();
                                 if (!e && nearbyPanelShowing) hideNearbyPanel();
+                                // v1.9.3 关闭实验性功能总开关时强制关闭插件系统并禁用网关组件
+                                if (!e) PluginTrust.setEnabled(MainActivity.this, false);
+                                if (nearbyPanelShowing) refreshPluginUi();
                                 applyExperimentalEntry();
                                 applyTheme();
                                 Toast.makeText(MainActivity.this, e
