@@ -1927,9 +1927,17 @@ public class MainActivity extends Activity {
         }));
         box.addView(hrRow);
 
+        LinearLayout keyRow = new LinearLayout(this);
+        keyRow.setOrientation(LinearLayout.HORIZONTAL);
+        keyRow.addView(miniButton("小米/华米手环密钥（老款可选）", new View.OnClickListener() {
+            @Override public void onClick(View v) { showHuamiKeyDialog(); }
+        }));
+        box.addView(keyRow);
+
         TextView tvHint = new TextView(this);
-        tvHint.setText("· 心率设备需支持标准 BLE「心率广播」（心率带，或 Garmin / Polar / Coros / 华为 / 小米 / 红米等开启心率广播的手表手环）；扫描列表里带 [心率广播] 标记的优先显示，点选并确认才会绑定，开始运动后自动连接，断线自动重连。\n"
-                + "· 小米 / 红米手环：在「小米运动健康」→ 设备 → 运动心率广播 / 心率广播 开启一次即可，之后使用 GPSHP 不需要官方 App 常驻，也不需要联网或账号授权。\n"
+        tvHint.setText("· 心率设备优先使用标准 BLE「心率广播」（心率带，或 Garmin / Polar / Coros / 华为 / 小米 / 红米等开启心率广播的手表手环）；扫描列表里带 [心率广播] 标记的优先显示，点选并确认才会绑定，开始运动后自动连接，断线自动重连。\n"
+                + "· 小米 / 红米手环：新款的「心率广播」在「小米运动健康」→ 设备 → 运动心率广播 / 心率广播 开启一次即可，之后使用 GPSHP 不需要官方 App 常驻，也不需要联网或账号授权。\n"
+                + "· 老款小米手环 3–6 / 部分华米设备：绑定后点「小米/华米手环密钥」，填入 32 位 auth key（官方 App 绑定后可提取），本地离线认证后读取实时心率；密钥只存本机，不联网不上传。\n"
                 + "· 没有计步传感器时步频按速度估算；卡路里按体重与运动距离/速度估算。\n"
                 + "· 跳绳：手机放口袋或手持均可，用加速度计峰值估次数与频次；室内无 GPS 也能记录，停止后保存为不含轨迹点的 .data。\n"
                 + "· 开始运动将开启一条新记录，不会追加到已加载的历史记录。");
@@ -2062,7 +2070,7 @@ public class MainActivity extends Activity {
         SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
         String addr = sp.getString("hr_device_address", "");
         boolean had = BleHrClient.isValidAddress(addr);
-        sp.edit().remove("hr_device_address").remove("hr_device_name").apply();
+        sp.edit().remove("hr_device_address").remove("hr_device_name").remove("hr_auth_key").apply();
         if (bindingText != null) updateHrBindingText(bindingText);
         if (mapView != null) mapView.clearHrCompanion();
         if (had) {
@@ -2081,14 +2089,21 @@ public class MainActivity extends Activity {
             return;
         }
         String n = name == null ? "" : name.trim();
-        getSharedPreferences(PREF, MODE_PRIVATE).edit()
+        SharedPreferences spBind = getSharedPreferences(PREF, MODE_PRIVATE);
+        SharedPreferences.Editor edBind = spBind.edit()
                 .putString("hr_device_address", addr)
-                .putString("hr_device_name", n).apply();
+                .putString("hr_device_name", n);
+        if (!addr.equals(spBind.getString("hr_device_address", ""))) edBind.remove("hr_auth_key");
+        edBind.apply();
         if (bindingText != null) updateHrBindingText(bindingText);
         if (mapView != null) mapView.clearHrCompanion();
         RawLogger.write(this, "EVENT", "BLE_HR_BOUND|name=" + n + "|address=" + addr);
+        boolean needKeyHint = BleHrClient.isXiaomiName(n)
+                && BleHrClient.normalizeAuthKey(spBind.getString("hr_auth_key", "")) == null;
         Toast.makeText(this, "已绑定 " + (n.isEmpty() || BleHrClient.UNNAMED_DEVICE.equals(n) ? addr : n)
-                + "，开始运动后自动连接", Toast.LENGTH_LONG).show();
+                + "，开始运动后自动连接"
+                + (needKeyHint ? "\n如为不支持心率广播的老款，请在「更多功能 → 心率设备」或运动模式里点「小米/华米手环密钥」填入 32 位密钥" : ""),
+                Toast.LENGTH_LONG).show();
         if (tracking) {
             startService(new Intent(MainActivity.this, TrackService.class)
                     .setAction(TrackService.ACTION_HR_RECONNECT));
@@ -2109,7 +2124,75 @@ public class MainActivity extends Activity {
         }
         String shown = (name == null || name.trim().isEmpty())
                 ? BleHrClient.UNNAMED_DEVICE : name.trim();
-        tv.setText("心率设备：已绑定 " + shown + "（" + addr + "）\n如不是你的设备，请点「解除绑定」");
+        boolean hasKey = BleHrClient.normalizeAuthKey(sp.getString("hr_auth_key", "")) != null;
+        tv.setText("心率设备：已绑定 " + shown + "（" + addr + "）\n"
+                + "如不是你的设备，请点「解除绑定」\n"
+                + "小米/华米密钥：" + (hasKey ? "已设置（仅本机，用于老款手环 3–6）" : "未设置（标准心率广播设备无需密钥）"));
+    }
+
+    /** v1.8.0 小米 / 华米老款 Huami 密钥：只保存在本机，不联网、不上传、不写入日志；用于本地蓝牙认证。 */
+    private void showHuamiKeyDialog() {
+        final SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        final String addr = sp.getString("hr_device_address", "");
+        if (!BleHrClient.isValidAddress(addr)) {
+            Toast.makeText(this, "请先扫描并绑定手环，再设置密钥", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final EditText et = new EditText(this);
+        et.setSingleLine(true);
+        et.setHint("32 位十六进制 auth key");
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        et.setTypeface(android.graphics.Typeface.MONOSPACE);
+        et.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        String cur = sp.getString("hr_auth_key", "");
+        if (!TextUtils.isEmpty(cur)) et.setText(cur);
+        et.setSelection(et.getText().length());
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(dp(18), dp(4), dp(18), 0);
+        wrap.addView(et, new FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+        new AlertDialog.Builder(this)
+                .setTitle("小米/华米手环密钥（老款可选）")
+                .setMessage("适用：不支持心率广播的小米手环 3–6、部分华米 / Amazfit 设备。\n"
+                        + "密钥为 32 位十六进制字符（16 字节），从官方 App 绑定信息中提取；如手环 8/9/10 已开启「心率广播」则无需填写。\n"
+                        + "只保存在本机，不联网、不上传、不写入日志和 .data。\n"
+                        + "当前设备：" + hrBindingSummary())
+                .setView(wrap)
+                .setPositiveButton("保存", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        String norm = BleHrClient.normalizeAuthKey(et.getText().toString());
+                        if (norm == null) {
+                            Toast.makeText(MainActivity.this,
+                                    "密钥格式不对：需要 32 位十六进制（0-9、a-f）", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        sp.edit().putString("hr_auth_key", norm).apply();
+                        RawLogger.write(MainActivity.this, "EVENT", "HUAMI_KEY_SET|address=" + addr);
+                        Toast.makeText(MainActivity.this, "已保存密钥（仅本机）；开始运动时本地认证", Toast.LENGTH_LONG).show();
+                        reconnectHrIfTracking();
+                    }
+                })
+                .setNeutralButton("清除密钥", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        boolean had = BleHrClient.normalizeAuthKey(sp.getString("hr_auth_key", "")) != null;
+                        sp.edit().remove("hr_auth_key").apply();
+                        RawLogger.write(MainActivity.this, "EVENT", "HUAMI_KEY_CLEARED|address=" + addr);
+                        Toast.makeText(MainActivity.this,
+                                had ? "已清除密钥" : "当前未设置密钥", Toast.LENGTH_SHORT).show();
+                        reconnectHrIfTracking();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void reconnectHrIfTracking() {
+        if (tracking) {
+            startService(new Intent(MainActivity.this, TrackService.class)
+                    .setAction(TrackService.ACTION_HR_RECONNECT));
+        }
     }
 
     /** 更多功能 → 心率设备：先展示绑定状态与操作入口，避免一打开就直接进入扫描误触绑定。 */
@@ -2118,9 +2201,20 @@ public class MainActivity extends Activity {
         status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         status.setPadding(dp(20), dp(12), dp(20), dp(8));
         updateHrBindingText(status);
+        LinearLayout hrBox = new LinearLayout(this);
+        hrBox.setOrientation(LinearLayout.VERTICAL);
+        hrBox.addView(status);
+        Button keyBtn = miniButton("小米/华米手环密钥（老款 3–6，可选）", new View.OnClickListener() {
+            @Override public void onClick(View v) { showHuamiKeyDialog(); }
+        });
+        LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(42));
+        klp.setMargins(dp(12), dp(2), dp(12), dp(6));
+        keyBtn.setLayoutParams(klp);
+        hrBox.addView(keyBtn);
         new AlertDialog.Builder(this)
                 .setTitle("心率设备（BLE 手环 / 手表 / 心率带）")
-                .setView(status)
+                .setView(hrBox)
                 .setPositiveButton("扫描并绑定", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) { openHrScanDialog(null); }
                 })

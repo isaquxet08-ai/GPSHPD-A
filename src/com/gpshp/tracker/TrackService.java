@@ -845,6 +845,8 @@ public class TrackService extends Service {
         final String name = sp.getString("hr_device_name", "");
         if (!BleHrClient.isValidAddress(addr)) return;
         hrClient = new BleHrClient(this);
+        // v1.8.0 老款小米/华米密钥（仅本地保存；为空则走标准心率广播）
+        hrClient.setHuamiAuthKey(sp.getString("hr_auth_key", ""));
         hrClient.setListener(new BleHrClient.Listener() {
             @Override public void onScanResult(String address, String n, int rssi, boolean advertisesHr) { }
             @Override public void onState(String state, boolean connected) {
@@ -852,7 +854,7 @@ public class TrackService extends Service {
                 // 连接状态变化立即通知地图：已连接显示黄色箭头（等待首个 RSSI），断开则隐藏
                 sendHrInfo(connected, name, addr, 0);
                 if (connected || (state != null && (state.contains("未开启") || state.contains("没有")
-                        || state.contains("权限") || state.contains("已断开")))) {
+                        || state.contains("权限") || state.contains("已断开") || state.contains("认证失败")))) {
                     broadcastStatus("心率设备：" + state);
                 }
             }
