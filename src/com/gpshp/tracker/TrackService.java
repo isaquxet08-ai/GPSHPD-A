@@ -846,7 +846,7 @@ public class TrackService extends Service {
         if (!BleHrClient.isValidAddress(addr)) return;
         hrClient = new BleHrClient(this);
         hrClient.setListener(new BleHrClient.Listener() {
-            @Override public void onScanResult(String address, String n, int rssi) { }
+            @Override public void onScanResult(String address, String n, int rssi, boolean advertisesHr) { }
             @Override public void onState(String state, boolean connected) {
                 RawLogger.write(TrackService.this, "EVENT", "BLE_HR_STATE|state=" + state + "|connected=" + connected);
                 // 连接状态变化立即通知地图：已连接显示黄色箭头（等待首个 RSSI），断开则隐藏

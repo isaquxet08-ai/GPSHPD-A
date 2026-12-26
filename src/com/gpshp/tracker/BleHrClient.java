@@ -25,12 +25,14 @@ import java.util.UUID;
 
 /**
  * v1.7.0 通用 BLE 心率设备接入（标准 GATT 心率服务 0x180D / 测量特征 0x2A37）。
- * 适用于支持「心率广播」的手环 / 运动手表 / 心率带（Garmin、Polar、Coros、Suunto、部分华为/小米等）。
+ * 适用于支持「心率广播」的手环 / 运动手表 / 心率带（Garmin、Polar、Coros、Suunto、华为 / 小米 / 红米等）。
  * 不依赖任何厂商 SDK / 云服务。扫描用于前台绑定；记录时按已绑定地址直接连接，断线自动重连。
+ * v1.7.3 扫描结果附带广播包是否声明 0x180D，用于在列表里优先展示真正广播的心率设备（不按此过滤，兼容不声明服务的小米手环）。
  */
 public class BleHrClient {
     public interface Listener {
-        void onScanResult(String address, String name, int rssi);
+        /** v1.7.3 advertisesHr：广播包中是否包含标准心率服务 0x180D（仅提示，不作为过滤条件）。 */
+        void onScanResult(String address, String name, int rssi, boolean advertisesHr);
         /** state 为可读状态文本；connected 表示已拿到心率服务连接。 */
         void onState(String state, boolean connected);
         void onHeartRate(int bpm);
@@ -171,9 +173,20 @@ public class BleHrClient {
                 if (name == null || name.trim().isEmpty()) name = UNNAMED_DEVICE;
                 final String finalName = name.trim();
                 final int rssi = result.getRssi();
+                boolean hr = false;
+                try {
+                    android.bluetooth.le.ScanRecord rec = result.getScanRecord();
+                    java.util.List<android.os.ParcelUuid> uuids = rec == null ? null : rec.getServiceUuids();
+                    if (uuids != null) {
+                        for (android.os.ParcelUuid pu : uuids) {
+                            if (pu != null && HR_SERVICE.equals(pu.getUuid())) { hr = true; break; }
+                        }
+                    }
+                } catch (Throwable ignored) { }
+                final boolean advHr = hr;
                 main.post(new Runnable() {
                     @Override public void run() {
-                        if (listener != null) listener.onScanResult(addr, finalName, rssi);
+                        if (listener != null) listener.onScanResult(addr, finalName, rssi, advHr);
                     }
                 });
             } catch (Throwable ignored) { }
@@ -374,6 +387,19 @@ public class BleHrClient {
 
     public static boolean isValidRssi(int rssi) {
         return rssi < 0 && rssi >= -127;
+    }
+
+    /**
+     * v1.7.3 粗略识别小米 / 红米设备的蓝牙广播名（Mi Band / Xiaomi Smart Band / Redmi Watch 等）。
+     * 仅用于扫描列表提示，不影响扫描范围、绑定或连接。
+     */
+    public static boolean isXiaomiName(String name) {
+        if (name == null) return false;
+        String t = name.trim();
+        if (t.isEmpty() || UNNAMED_DEVICE.equals(t)) return false;
+        String n = t.toLowerCase(java.util.Locale.ROOT).replace(" ", "").replace("-", "").replace("_", "");
+        return n.contains("miband") || n.contains("mismartband") || n.contains("miwatch")
+                || n.contains("xiaomi") || n.contains("redmi");
     }
 
     /**

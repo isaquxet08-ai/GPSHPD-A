@@ -1928,7 +1928,8 @@ public class MainActivity extends Activity {
         box.addView(hrRow);
 
         TextView tvHint = new TextView(this);
-        tvHint.setText("· 心率设备需支持标准 BLE「心率广播」（心率带，或 Garmin / Polar / Coros / 部分华为小米等开启心率广播的运动手表/手环）；扫描后点选设备并确认才会绑定，开始运动后自动连接，断线自动重连。\n"
+        tvHint.setText("· 心率设备需支持标准 BLE「心率广播」（心率带，或 Garmin / Polar / Coros / 华为 / 小米 / 红米等开启心率广播的手表手环）；扫描列表里带 [心率广播] 标记的优先显示，点选并确认才会绑定，开始运动后自动连接，断线自动重连。\n"
+                + "· 小米 / 红米手环：在「小米运动健康」→ 设备 → 运动心率广播 / 心率广播 开启一次即可，之后使用 GPSHP 不需要官方 App 常驻，也不需要联网或账号授权。\n"
                 + "· 没有计步传感器时步频按速度估算；卡路里按体重与运动距离/速度估算。\n"
                 + "· 跳绳：手机放口袋或手持均可，用加速度计峰值估次数与频次；室内无 GPS 也能记录，停止后保存为不含轨迹点的 .data。\n"
                 + "· 开始运动将开启一条新记录，不会追加到已加载的历史记录。");
@@ -2135,6 +2136,32 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    /** v1.7.3 扫描列表项：区分广播包是否声明标准心率服务 0x180D，仅用于排序与提示，不作为过滤条件。 */
+    private static final class HrScanItem {
+        final String address;
+        final String name;
+        final int rssi;
+        final boolean advertisesHr;
+        HrScanItem(String address, String name, int rssi, boolean advertisesHr) {
+            this.address = address;
+            this.name = name;
+            this.rssi = rssi;
+            this.advertisesHr = advertisesHr;
+        }
+    }
+
+    private String hrScanLine(HrScanItem item) {
+        String shownName = BleHrClient.UNNAMED_DEVICE.equals(item.name)
+                ? item.name + "（无广播名，请谨慎绑定）" : item.name;
+        StringBuilder sb = new StringBuilder();
+        sb.append(shownName).append("  [").append(item.advertisesHr ? "心率广播" : "未声明心率广播").append("]");
+        sb.append("\n").append(item.address).append(" · 信号 ").append(item.rssi).append(" dBm");
+        if (!item.advertisesHr && BleHrClient.isXiaomiName(item.name)) {
+            sb.append("\n小米 / 红米设备：请先在官方 App 开启「心率广播」再连接");
+        }
+        return sb.toString();
+    }
+
     /** 扫描附近广播标准心率服务的 BLE 设备并绑定（仅前台扫描 10 秒；点选设备后需再次确认才会绑定）。 */
     private void openHrScanDialog(final TextView bindingText) {
         if (!BleHrClient.hasPermissions(this)) {
@@ -2161,18 +2188,20 @@ public class MainActivity extends Activity {
                     .show();
             return;
         }
-        final java.util.List<String> addrs = new java.util.ArrayList<>();
-        final java.util.List<String> names = new java.util.ArrayList<>();
+        final java.util.List<HrScanItem> items = new java.util.ArrayList<>();
         final ArrayAdapter<String> adapter = new ArrayAdapter<>(this,
                 android.R.layout.simple_list_item_1, new java.util.ArrayList<String>());
         scanClient.setListener(new BleHrClient.Listener() {
-            @Override public void onScanResult(String address, String name, int rssi) {
-                if (addrs.contains(address)) return;
-                addrs.add(address);
-                names.add(name);
-                String shownName = BleHrClient.UNNAMED_DEVICE.equals(name)
-                        ? name + "（无广播名，请谨慎绑定）" : name;
-                adapter.add(shownName + "\n" + address + " · 信号 " + rssi + " dBm");
+            @Override public void onScanResult(String address, String name, int rssi, boolean advertisesHr) {
+                for (HrScanItem it : items) if (it.address.equals(address)) return;
+                HrScanItem item = new HrScanItem(address, name, rssi, advertisesHr);
+                int pos = items.size();
+                if (advertisesHr) {
+                    pos = 0;
+                    while (pos < items.size() && items.get(pos).advertisesHr) pos++;
+                }
+                items.add(pos, item);
+                adapter.insert(hrScanLine(item), pos);
             }
             @Override public void onState(String state, boolean connected) {
                 if (!TextUtils.isEmpty(state)) tvStatus.setText("心率设备：" + state);
@@ -2184,14 +2213,17 @@ public class MainActivity extends Activity {
                 .setTitle("扫描心率设备 · " + hrBindingSummary() + "（点选后需确认）")
                 .setAdapter(adapter, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) {
-                        if (which < 0 || which >= addrs.size()) return;
-                        final String addr = addrs.get(which);
-                        final String name = names.get(which);
+                        if (which < 0 || which >= items.size()) return;
+                        final HrScanItem item = items.get(which);
+                        final String addr = item.address;
+                        final String name = item.name;
                         final String shownName = BleHrClient.UNNAMED_DEVICE.equals(name)
                                 ? name + "（无广播名）" : name;
                         new AlertDialog.Builder(MainActivity.this)
                                 .setTitle("确认绑定心率设备")
                                 .setMessage("设备：" + shownName + "\n地址：" + addr
+                                        + (item.advertisesHr ? "\n广播：已声明标准心率服务 0x180D"
+                                                : "\n广播：未声明 0x180D（连接后仍会尝试发现心率服务）")
                                         + "\n\n如果不是你的手环 / 手表 / 心率带，请点「取消」，不会绑定。")
                                 .setPositiveButton("绑定该设备", new DialogInterface.OnClickListener() {
                                     @Override public void onClick(DialogInterface dd, int ww) {
@@ -2224,7 +2256,7 @@ public class MainActivity extends Activity {
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
             @Override public void run() {
                 if (scanClient != null) { try { scanClient.stopScan(); } catch (Throwable ignored) { } }
-                if (dlg.isShowing()) dlg.setTitle("扫描已停止（点选设备并确认即可绑定；没找到请开启手环/手表「心率广播」）");
+                if (dlg.isShowing()) dlg.setTitle("扫描已停止 · " + hrBindingSummary() + "（带[心率广播]的设备优先显示；小米/红米手环请先在官方 App 开启心率广播）");
             }
         }, 10000);
     }
