@@ -1,0 +1,102 @@
+package com.gpshp.tracker;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+/**
+ * v1.9.2 实验性功能（BETA）注册表。
+ *
+ * 约定（类似系统「开发者选项」）：
+ *  · 不确定、不稳定的功能统一放进这里，不混进主界面正式功能；
+ *  · 总开关默认关闭，开启后主界面功能栏才出现「实验性功能」入口；
+ *  · 每个实验默认关闭，需要用户手动开启，离开页面 / 切后台即停止；
+ *  · 这些功能只在应用内部使用，不对外部应用或设备开放任何 API / 接口。
+ *
+ * 以后新增 BETA 功能：往 MODULES 里加一项，并在主界面容器中渲染对应区块即可。
+ */
+public final class Experimental {
+    private Experimental() {}
+
+    /** 与 MainActivity.PREF 保持一致（gpshp_state）。 */
+    public static final String PREF_NAME = "gpshp_state";
+    /** 总开关偏好键：默认 false。 */
+    public static final String PREF_MASTER = "experimental_enabled";
+
+    public static final String BADGE = "BETA";
+
+    public static final String ID_NEARBY = "nearby";
+
+    /** 容器顶部风险提示。 */
+    public static final String WARN_NOTE =
+            "以下为实验性功能（BETA），可能不稳定，随时会调整或移除；每个功能都需要手动开启，离开本页即自动停止。";
+    /** 内部使用声明：不对外开放 API。 */
+    public static final String INTERNAL_ONLY_NOTE =
+            "仅供本应用内部使用，不向其他应用或外部设备开放任何 API / 接口。";
+
+    /** 一个实验性功能条目。 */
+    public static final class Module {
+        public final String id;
+        public final String title;
+        public final String summary;
+        /** true = 仅当次会话有效，离开页面自动关闭且不持久化开关状态。 */
+        public final boolean sessionOnly;
+        /** 默认是否开启（约定全部为 false）。 */
+        public final boolean defaultOn;
+
+        Module(String id, String title, String summary, boolean sessionOnly, boolean defaultOn) {
+            this.id = id;
+            this.title = title;
+            this.summary = summary;
+            this.sessionOnly = sessionOnly;
+            this.defaultOn = defaultOn;
+        }
+    }
+
+    private static final Module[] MODULES = {
+            new Module(ID_NEARBY, "向周围广播自己",
+                    "通过蓝牙 BLE 广播昵称、最近位置、运动状态与范围半径（默认 50 米）；附近同样打开本页的 GPSHP 设备会在地图上以彩色箭头 + 名字显示。",
+                    true, false)
+    };
+
+    public static Module[] modules() {
+        return MODULES.clone();
+    }
+
+    public static int moduleCount() {
+        return MODULES.length;
+    }
+
+    public static Module find(String id) {
+        if (id == null) return null;
+        for (Module m : MODULES) {
+            if (m.id.equals(id)) return m;
+        }
+        return null;
+    }
+
+    public static boolean isKnown(String id) {
+        return find(id) != null;
+    }
+
+    /** 总开关（默认关闭）。 */
+    public static boolean masterEnabled(Context ctx) {
+        if (ctx == null) return false;
+        SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        return sp.getBoolean(PREF_MASTER, false);
+    }
+
+    /** 「更多功能」里总开关的显示文案。 */
+    public static String masterSwitchLabel(boolean enabled) {
+        return enabled
+                ? "实验性功能（BETA）：已开启（主界面显示入口，点击关闭）"
+                : "实验性功能（BETA）：已关闭（点击开启，主界面出现入口）";
+    }
+
+    public static String panelTitle() {
+        return "实验性功能（" + BADGE + "）";
+    }
+
+    public static String moduleHeader(Module m) {
+        return m == null ? "" : (m.title + " · " + BADGE);
+    }
+}

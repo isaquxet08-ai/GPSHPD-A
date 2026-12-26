@@ -2200,7 +2200,7 @@ public class MainActivity extends Activity {
     // ===================== v1.9.1 实验性功能：向周围广播自己 =====================
 
     private boolean isExperimentalEnabled() {
-        return getSharedPreferences(PREF, MODE_PRIVATE).getBoolean("experimental_enabled", false);
+        return Experimental.masterEnabled(this);
     }
 
     /** 实验性功能开关控制主界面功能栏入口的显示/隐藏（默认关闭、入口隐藏）。 */
@@ -2270,7 +2270,7 @@ public class MainActivity extends Activity {
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = new TextView(this);
-        title.setText("实验性功能 · 向周围广播");
+        title.setText(Experimental.panelTitle());
         title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
         title.setTypeface(null, Typeface.BOLD);
         title.setTextColor(Color.parseColor(night ? "#FFFFFF" : "#212121"));
@@ -2281,6 +2281,24 @@ public class MainActivity extends Activity {
         });
         top.addView(close, new LinearLayout.LayoutParams(dp(60), dp(34)));
         box.addView(top);
+
+        // v1.9.2 通用容器：顶部固定提示（风险 + 仅内部使用、不对外开放 API）
+        TextView containerNote = new TextView(this);
+        containerNote.setText(Experimental.WARN_NOTE + "\n" + Experimental.INTERNAL_ONLY_NOTE);
+        containerNote.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10);
+        containerNote.setTextColor(Color.parseColor(night ? "#9E9E9E" : "#757575"));
+        containerNote.setLineSpacing(0f, 1.1f);
+        box.addView(containerNote);
+
+        // ---- 实验项 1：向周围广播自己（每个实验项独立区块，后续 BETA 功能按同样格式追加）----
+        Experimental.Module nearbyModule = Experimental.find(Experimental.ID_NEARBY);
+        TextView moduleHeader = new TextView(this);
+        moduleHeader.setText(Experimental.moduleHeader(nearbyModule));
+        moduleHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        moduleHeader.setTypeface(null, Typeface.BOLD);
+        moduleHeader.setTextColor(Color.parseColor(night ? "#FFCC80" : "#8D4E00"));
+        moduleHeader.setPadding(0, dp(6), 0, 0);
+        box.addView(moduleHeader);
 
         tvNearbyIntro = new TextView(this);
         tvNearbyIntro.setText("纯离线蓝牙广播（无服务器、不联网）：把昵称、最近位置、运动状态和范围发出去。"
@@ -2594,7 +2612,7 @@ public class MainActivity extends Activity {
         final SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
         final boolean night = sp.getBoolean("night_mode", false);
         final boolean simple = sp.getBoolean("simple_mode", false);
-        final boolean exp = sp.getBoolean("experimental_enabled", false);
+        final boolean exp = sp.getBoolean(Experimental.PREF_MASTER, false);
         final String[] items = {
                 "导出轨迹（GPX / KML / CSV）",
                 "导入 GPX 轨迹（其他 App 导出的 .gpx）",
@@ -2610,7 +2628,7 @@ public class MainActivity extends Activity {
                 "切换底图：街道地图 / 卫星影像（当前：" + TileMapView.mapModeName() + "）",
                 "心率设备（BLE 手环 / 手表 / 心率带）",
                 "新手引导与隐私说明",
-                (exp ? "实验性功能：已开启（主界面显示入口，点击关闭）" : "实验性功能：已关闭（点击开启，主界面出现入口）")
+                (exp ? Experimental.masterSwitchLabel(true) : Experimental.masterSwitchLabel(false))
         };
         new AlertDialog.Builder(this)
                 .setTitle("更多功能")
@@ -2651,13 +2669,13 @@ public class MainActivity extends Activity {
                             case 13: showPrivacyHelp(); break;
                             case 14: {
                                 boolean e = !exp;
-                                sp.edit().putBoolean("experimental_enabled", e).apply();
+                                sp.edit().putBoolean(Experimental.PREF_MASTER, e).apply();
                                 if (!e && nearbyPanelShowing) hideNearbyPanel();
                                 applyExperimentalEntry();
                                 applyTheme();
                                 Toast.makeText(MainActivity.this, e
-                                        ? "实验性功能已开启：主界面出现「实验性功能」按钮"
-                                        : "实验性功能已关闭（入口已隐藏）", Toast.LENGTH_LONG).show();
+                                        ? "实验性功能（BETA）已开启：主界面出现「实验性功能」按钮"
+                                        : "实验性功能（BETA）已关闭（入口已隐藏）", Toast.LENGTH_LONG).show();
                                 break;
                             }
                             default: break;
