@@ -43,6 +43,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -82,6 +83,9 @@ public class MainActivity extends Activity {
     // v1.9.3 实验性功能 · 插件系统（默认关闭；关闭时网关组件禁用，API 完全不可用）
     private Button btnPluginToggle, btnPluginManage, btnPluginJson;
     private TextView tvPluginState, tvBetaDir;
+    // v1.9.11 额外内容扩展（DEX）：双层批准开关 + 管理入口
+    private Button btnExtPlugin, btnExtExec, btnExtManage;
+    private TextView tvExtState;
     // v1.9.4 插件系统 · JSON 声明式插件（内置「调试工具」默认安装，插件系统关闭时不启用）
     private View debugOverlay;
     private TextView tvDebugOverlayContent;
@@ -1616,7 +1620,7 @@ public class MainActivity extends Activity {
                 + "1. 必须点「开始记录」才会采点；首次 GPS/北斗定位在室外开阔处约需 10–60 秒。\n"
                 + "2. 若原样日志中有 RAW_LOCATION_IN 但没有 RAW_LOCATION_ACCEPTED，看 DROPPED 行给出的精度原因。\n"
                 + "3. 若 SAVE_OK 路径在 Download/GPSHP/data，说明尚未授权「管理所有文件」，请点「存储授权」。\n"
-                + "4. 无气压计机型：海拔自动使用 GPS/北斗/GLONASS/Galileo（误差约 5–15 m）；"
+                + "4. 部分机型无气压计硬件，海拔自动使用 GPS/北斗（误差约 5–15 m）；"
                 + "所有传感器的原始读数在日志 RAW_SENSOR / RAW_SENSOR_LIST 中。\n"
                 + "5. 蓝色箭头实时跟随本机电子罗盘（地磁+加速度）指向磁北，静止时也会随手机转向；"
                 + "若受磁场干扰偏斜，手持手机在空中画 8 字即可校准。";
@@ -1640,7 +1644,7 @@ public class MainActivity extends Activity {
                 + "  步数：STEP_COUNTER > STEP_DETECTOR > 距离/步幅估算；\n"
                 + "  海拔：气压计 > GPS/北斗海拔。\n"
                 + "· Android 10+ 计步需要「活动识别」权限，请点「授予计步权限」并在授予后重新开始记录。\n"
-                + "· 多传感器机型可同时读取光照 / 接近 / 温度 / 湿度等环境传感器；无气压计时海拔走 GNSS。\n"
+                + "· 部分机型实测 26 个传感器、无气压计，海拔走 GPS/北斗（误差约 5–15 m）。\n"
                 + "· v1.8.2 进入应用会自动做校准检查：位置 / 海拔 / 加速度自动校准，罗盘精度低时画 8 字；\n"
                 + "  也可在本面板点「传感器校准」随时重新打开。\n";
     }
@@ -1792,7 +1796,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED)
             need.add(Manifest.permission.POST_NOTIFICATIONS);
-        // Android 10+ 计步传感器必需；否则 STEP_COUNTER / STEP_DETECTOR 会被系统拒绝注册
+        // Android 10+ 计步传感器必需；不然部分机型的 STEP_COUNTER / STEP_DETECTOR 会被系统拒绝注册
         if (Build.VERSION.SDK_INT >= 29
                 && checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION)
                     != PackageManager.PERMISSION_GRANTED)
@@ -2470,6 +2474,55 @@ public class MainActivity extends Activity {
         jlp.setMargins(0, dp(2), 0, dp(2));
         box.addView(btnPluginJson, jlp);
 
+        // ---- 实验项 3：额外内容扩展（DEX，v1.9.11，默认关闭；可执行任意代码，门槛最高）----
+        Experimental.Module extModule = Experimental.find(Experimental.ID_EXT);
+        TextView extHeader = new TextView(this);
+        extHeader.setText(Experimental.moduleHeader(extModule));
+        extHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        extHeader.setTypeface(null, Typeface.BOLD);
+        extHeader.setTextColor(Color.parseColor(night ? "#EF9A9A" : "#B71C1C"));
+        extHeader.setPadding(0, dp(8), 0, 0);
+        box.addView(extHeader);
+
+        TextView tvExtIntro = new TextView(this);
+        tvExtIntro.setText("DEX 扩展插件可执行任意代码，能力远大于 JSON 声明式插件。需开启下面两层开关并逐插件授权（绑定 .dex 指纹）。默认关闭；扩展插件不受官方可控，风险自负。");
+        tvExtIntro.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10);
+        tvExtIntro.setTextColor(Color.parseColor(night ? "#BDBDBD" : "#616161"));
+        tvExtIntro.setLineSpacing(0f, 1.1f);
+        box.addView(tvExtIntro);
+
+        btnExtPlugin = nearbySmallButton(ExtApproval.pluginApprovedLabel(false), night);
+        btnExtPlugin.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btnExtPlugin.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleExtPlugin(); }
+        });
+        LinearLayout.LayoutParams elp1 = new LinearLayout.LayoutParams(MATCH_PARENT, dp(38));
+        elp1.setMargins(0, dp(2), 0, dp(2));
+        box.addView(btnExtPlugin, elp1);
+
+        btnExtExec = nearbySmallButton(ExtApproval.execApprovedLabel(false), night);
+        btnExtExec.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btnExtExec.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleExtExec(); }
+        });
+        LinearLayout.LayoutParams elp2 = new LinearLayout.LayoutParams(MATCH_PARENT, dp(38));
+        elp2.setMargins(0, dp(2), 0, dp(2));
+        box.addView(btnExtExec, elp2);
+
+        btnExtManage = nearbySmallButton("扩展插件（0）", night);
+        btnExtManage.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btnExtManage.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showExtManageDialog(); }
+        });
+        LinearLayout.LayoutParams elp3 = new LinearLayout.LayoutParams(MATCH_PARENT, dp(38));
+        elp3.setMargins(0, dp(2), 0, dp(2));
+        box.addView(btnExtManage, elp3);
+
+        tvExtState = new TextView(this);
+        tvExtState.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10);
+        tvExtState.setTextColor(Color.parseColor(night ? "#E0E0E0" : "#424242"));
+        box.addView(tvExtState);
+
         box.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                 v.setPadding(dp(12), dp(8), dp(12), dp(10) + insets.getSystemWindowInsetBottom());
@@ -2737,11 +2790,13 @@ public class MainActivity extends Activity {
                 tvBetaDir.setVisibility(View.GONE);
             }
         }
+        refreshExtUi();
     }
 
     private void togglePluginSystem() {
         if (PluginTrust.isSystemEnabled(this)) {
             PluginTrust.setEnabled(this, false);
+            ExtApproval.syncState(this);
             // v1.9.4 插件系统关闭：立即收起调试浮窗，JSON 插件（含内置调试工具）不再启用
             hideDebugOverlay();
             refreshPluginUi();
@@ -2767,6 +2822,209 @@ public class MainActivity extends Activity {
                     }
                 })
                 .setNegativeButton("取消", null)
+                .show();
+    }
+
+    // ===================== v1.9.11 额外内容扩展（DEX，BETA，门槛最高） =====================
+
+    private void refreshExtUi() {
+        if (btnExtPlugin == null) return;
+        boolean night = isNightPref();
+        boolean pluginOn = ExtApproval.isPluginApproved(this);
+        boolean execOn = ExtApproval.isExecApproved(this);
+        boolean ready = ExtApproval.isSystemReady(this);
+        btnExtPlugin.setText(ExtApproval.pluginApprovedLabel(pluginOn));
+        btnExtPlugin.setTextColor(pluginOn ? Color.WHITE : Color.parseColor(night ? "#E0E0E0" : "#424242"));
+        btnExtPlugin.setBackgroundColor(pluginOn ? Color.parseColor("#B71C1C")
+                : Color.parseColor(night ? "#2C2C2C" : "#FFFFFF"));
+        btnExtExec.setText(ExtApproval.execApprovedLabel(execOn));
+        btnExtExec.setTextColor(execOn ? Color.WHITE : Color.parseColor(night ? "#E0E0E0" : "#424242"));
+        btnExtExec.setBackgroundColor(execOn ? Color.parseColor("#B71C1C")
+                : Color.parseColor(night ? "#2C2C2C" : "#FFFFFF"));
+        btnExtExec.setEnabled(pluginOn);
+        int n = extDexCount();
+        if (btnExtManage != null) {
+            btnExtManage.setText("扩展插件（" + n + "）");
+            btnExtManage.setEnabled(ready);
+        }
+        if (tvExtState != null) {
+            if (!PluginTrust.isSystemEnabled(this)) {
+                tvExtState.setText("需先开启「插件系统」才能使用扩展功能。");
+            } else if (!pluginOn) {
+                tvExtState.setText("层3 未开：开启「可额外扩展插件批准」后才能开启执行批准。");
+            } else if (!execOn) {
+                tvExtState.setText("层4 未开：开启「额外内容插件执行命令批准」后才能加载扩展插件。");
+            } else {
+                tvExtState.setText("扩展功能已就绪：可加载 .dex 扩展插件（GPSHP/BETA/plugins/ext/）。");
+            }
+        }
+    }
+
+    private void toggleExtPlugin() {
+        if (ExtApproval.isPluginApproved(this)) {
+            ExtApproval.setPluginApproved(this, false);
+            refreshExtUi();
+            Toast.makeText(this, "已关闭「可额外扩展插件批准」（层4 联动关闭）", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!PluginTrust.isSystemEnabled(this)) {
+            Toast.makeText(this, "需先开启「插件系统」", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("开启「可额外扩展插件批准」")
+                .setMessage("开启后才能进一步开启「额外内容插件执行命令批准」，并加载 .dex 扩展插件。\n\n"
+                        + "DEX 扩展插件可执行任意代码，不受官方可控。")
+                .setPositiveButton("开启", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        ExtApproval.setPluginApproved(MainActivity.this, true);
+                        refreshExtUi();
+                        Toast.makeText(MainActivity.this, "已开启层3；可继续开启层4", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void toggleExtExec() {
+        if (ExtApproval.isExecApproved(this)) {
+            ExtApproval.setExecApproved(this, false);
+            refreshExtUi();
+            Toast.makeText(this, "已关闭「额外内容插件执行命令批准」", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!ExtApproval.isPluginApproved(this)) {
+            Toast.makeText(this, "需先开启「可额外扩展插件批准」", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // 开启前先弹风险警告，用户确认后才真正写入
+        ExtWarnDialog.show(this, new Runnable() {
+            @Override public void run() {
+                ExtApproval.setExecApproved(MainActivity.this, true);
+                refreshExtUi();
+                Toast.makeText(MainActivity.this, "已开启层4：可加载扩展插件", Toast.LENGTH_SHORT).show();
+            }
+        }, new Runnable() {
+            @Override public void run() {
+                refreshExtUi();
+            }
+        });
+    }
+
+    private File extPluginsDir() {
+        return new File(BetaDir.pluginsDir(), "ext");
+    }
+
+    private int extDexCount() {
+        if (!TrackStore.hasDirectAccess(this)) return 0;
+        File dir = extPluginsDir();
+        File[] fs = dir.isDirectory() ? dir.listFiles() : null;
+        if (fs == null) return 0;
+        int n = 0;
+        for (File f : fs) {
+            if (f.isFile() && ExtLoader.idFromFileName(f.getName()) != null) n++;
+        }
+        return n;
+    }
+
+    private void showExtManageDialog() {
+        if (!ExtApproval.isSystemReady(this)) {
+            Toast.makeText(this, "扩展功能未启用（需 5 层开关全开）", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!TrackStore.hasDirectAccess(this)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("扩展插件")
+                    .setMessage("当前存储模式不支持直接读取扩展插件目录。\n\n"
+                            + "请授予存储权限或「所有文件访问」权限后重试。")
+                    .setPositiveButton("确定", null)
+                    .show();
+            return;
+        }
+        File dir = extPluginsDir();
+        File[] fs = dir.isDirectory() ? dir.listFiles() : null;
+        final java.util.List<File> dexes = new java.util.ArrayList<>();
+        if (fs != null) {
+            for (File f : fs) {
+                if (f.isFile() && ExtLoader.idFromFileName(f.getName()) != null) dexes.add(f);
+            }
+        }
+        if (dexes.isEmpty()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("扩展插件")
+                    .setMessage("BETA/plugins/ext/ 目录下没有合法的 .dex 文件。\n\n"
+                            + "把扩展插件 .dex 放到：\n" + dir.getAbsolutePath()
+                            + "\n（文件名需小写字母开头，a-z 0-9 _，.dex 结尾）")
+                    .setPositiveButton("确定", null)
+                    .show();
+            return;
+        }
+        final String[] items = new String[dexes.size()];
+        for (int i = 0; i < dexes.size(); i++) {
+            File f = dexes.get(i);
+            String id = ExtLoader.idFromFileName(f.getName());
+            boolean granted = ExtGrant.grantFor(this, id) != null;
+            items[i] = id + (granted ? " · 已授权" : " · 未授权");
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("扩展插件（" + dexes.size() + "）")
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        showExtDetail(dexes.get(which));
+                    }
+                })
+                .setPositiveButton("确定", null)
+                .show();
+    }
+
+    private void showExtDetail(final File dexFile) {
+        final String id = ExtLoader.idFromFileName(dexFile.getName());
+        if (id == null) return;
+        final byte[] bytes;
+        final String sha;
+        try {
+            bytes = ExtLoader.readDex(dexFile);
+            sha = ExtGrant.fingerprint(bytes);
+        } catch (Throwable t) {
+            new AlertDialog.Builder(this)
+                    .setTitle(id)
+                    .setMessage("读取失败：" + t.getMessage())
+                    .setPositiveButton("确定", null)
+                    .show();
+            return;
+        }
+        if (sha.isEmpty()) {
+            Toast.makeText(this, "指纹计算失败", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ExtGrant.Grant g = ExtGrant.grantFor(this, id);
+        final boolean granted = ExtGrant.grantUsable(g, sha);
+        String[] meta = ExtGrant.metaFor(this, id);
+        String name = meta != null && meta.length > 1 && !meta[1].isEmpty() ? meta[1] : id;
+        String ver = meta != null && meta.length > 2 && !meta[2].isEmpty() ? meta[2] : "1.0";
+        String msg = "文件：" + dexFile.getName() + "\n"
+                + "id：" + id + "\n"
+                + "名称：" + name + "\n"
+                + "版本：" + ver + "\n"
+                + "大小：" + dexFile.length() + " B\n"
+                + "指纹：" + PluginTrust.shortSig(sha) + "…\n"
+                + "授权：" + (granted ? "已授权（指纹一致）" : (g != null ? "已失效（.dex 内容已变）" : "未授权"));
+        new AlertDialog.Builder(this)
+                .setTitle("扩展插件 · " + id)
+                .setMessage(msg)
+                .setPositiveButton(granted ? "撤销授权" : "授权加载", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        if (granted) {
+                            ExtGrant.revoke(MainActivity.this, id);
+                            Toast.makeText(MainActivity.this, "已撤销「" + id + "」授权", Toast.LENGTH_SHORT).show();
+                        } else {
+                            ExtGrant.authorize(MainActivity.this, id, sha);
+                            Toast.makeText(MainActivity.this, "已授权「" + id + "」（绑定 .dex 指纹）", Toast.LENGTH_SHORT).show();
+                        }
+                        refreshExtUi();
+                    }
+                })
+                .setNegativeButton("关闭", null)
                 .show();
     }
 
@@ -3750,6 +4008,7 @@ public class MainActivity extends Activity {
                                 // v1.9.3/1.9.4 关闭实验性功能总开关时强制关闭插件系统并禁用网关组件，同时收起调试浮窗
                                 if (!e) {
                                     PluginTrust.setEnabled(MainActivity.this, false);
+                                    ExtApproval.syncState(MainActivity.this);
                                     hideDebugOverlay();
                                 }
                                 if (nearbyPanelShowing) refreshPluginUi();

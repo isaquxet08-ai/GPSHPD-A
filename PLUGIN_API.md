@@ -324,3 +324,112 @@ JSON 插件不是 App、不执行任何代码，只声明要打开的界面与�
 - **v1.9.7**：新增实验性功能外置目录 `GPSHP/BETA/`（与 `data` 同级），内含 `plugins/` 插件目录、说明文件与示例 overlay 插件；「JSON 插件」列表会列出 `BETA/plugins/` 下的 `.json` 并支持点击加载；关闭总开关不删除目录与文件。
 - **v1.9.8**：新增 JSON 受控插件 `type = control`（受控面板）：JSON 内声明 `caps`（`status` / `control`）与 `actions`（`pause` / `resume` / `lap` / `stop`，无 `start`）；打开前须用户逐项授权（默认只勾只读 `status`），授权记录 `grant_<id>` 绑定 JSON 内容指纹，内容变化 / 重新加载即失效；`ControlPanelActivity` 可移动受控面板每次点击都重新校验系统开关、启用状态、动作声明与授权，经共享的 `PluginControl.exec` 执行；第三方 App 网关同步复用 `PluginControl`；BETA 目录新增 `example_control.json`。
 - **v1.9.9**：修复「JSON 插件」弹窗在部分 ROM 上只显示说明文字、不显示列表的问题——改为自定义滚动列表（ScrollView）：已安装的 JSON 插件逐行列出（已启用直接打开 / 已停用进详情 / 受控需授权显示「打开（需授权）」）、BETA/plugins 发现的文件逐行列出可点击加载、加载与移除入口独立成行，底部「刷新」「关闭」；点击行先收起当前列表再进入子流程。
+- **v1.9.10**：修复通知权限误报「未授予」——Android 13 以下没有 `POST_NOTIFICATIONS` 运行时权限，旧逻辑直接 `checkSelfPermission` 永远返回 DENIED。新增 `NotifyPerm` 统一判定：13+ 查 `POST_NOTIFICATIONS`，所有版本再查通知总开关 `areNotificationsEnabled()`，异常不误报（返回 true）。
+- **v1.9.11**：新增 **DEX 扩展插件**（`type` 不走 JSON，是独立的 `.dex` 文件加载）。详见 6.9 节。
+
+### 6.9 DEX 扩展插件（v1.9.11 起，BETA，门槛最高，风险自负）
+
+JSON 声明式插件（debug / overlay / control）只能看宿主已有数据 / 受控戳动作，**插件带不来新内容、新逻辑**。DEX 扩展插件让插件能**执行任意 Java 代码**，获得真正的扩展能力——代价是门槛最高、风险最大。
+
+#### 6.9.1 形态
+
+- 扩展插件是一个 **`.dex` 文件**（`d8` 编译产出），放 `GPSHP/BETA/plugins/ext/`；
+- 文件名即插件 id：小写字母开头，只含 `a-z 0-9 _`，`.dex` 结尾（如 `my_ext.dex` → id = `my_ext`）；
+- `.dex` 里需有且仅有一个类实现 `IGpshpExtension` 接口，宿主扫描 dex 所有类找到它（**类名自由命名**，无需固定）；
+- 实现类必须有**无参 public 构造函数**；
+- 单文件上限 **2 MB**。
+
+#### 6.9.2 接口（插件实现）
+
+```java
+package com.gpshp.tracker;
+
+public interface IGpshpExtension {
+    String onLoad(GpshpHost host);              // 加载时自报元数据，返回 null=成功
+    String onCommand(String command, String[] args);  // 执行命令，返回 null=不支持
+    void onUnload();                            // 卸载时清理
+}
+```
+
+#### 6.9.3 门面 GpshpHost（宿主暴露的受限能力，中等档）
+
+```java
+public interface GpshpHost {
+    boolean register(String id, String name, String version);  // onLoad 时自报
+    // 读状态（不含坐标）
+    String statusSummary();
+    boolean isTracking();
+    boolean isPaused();
+    int pointCount();
+    double distanceMeters();
+    int heartRate();
+    // 调已有动作（无 start）
+    boolean execAction(String action);   // pause / resume / lap / stop
+    // 写自定义标记进轨迹
+    boolean markWaypoint(String tag, String note);
+    boolean setField(String key, String value);
+}
+```
+
+**门面不暴露 `Context` / 文件句柄 / 网络**。但 DEX 可执行任意代码，反射仍可能绕过——门面是最小暴露，不是绝对沙箱。
+
+#### 6.9.4 门槛（纵深防御，默认全关）
+
+| 层 | 开关 | 键 |
+|----|------|----|
+| 1 | 实验性功能总开关 | `experimental_enabled` |
+| 2 | 插件系统开关 | `plugin_enabled` |
+| 3 | 可额外扩展插件批准 | `ext_plugin_approved` |
+| 4 | 额外内容插件执行命令批准 | `ext_exec_approved` |
+| 5 | 逐插件授权 + `.dex` 指纹 | `grant_ext_<id>` |
+
+- 层3、层4 在 BETA 页面手动开启；层3未开时层4按钮禁用；
+- 层4 从关→开且层3已开时**弹风险警告**（`ExtWarnDialog`，不可取消）：扩展插件可执行任意代码、不受官方可控、数据丢失 / 隐私泄露风险、概不负责；
+- 层1 / 层2 任一关闭时，层3、层4 强制关闭（`ExtApproval.syncState`）。
+
+#### 6.9.5 加载流程（ExtLoader）
+
+1. 校验 5 层开关全开（`ExtApproval.isSystemReady`）；
+2. 文件名 → 合法 id；
+3. 读 `.dex` 字节 + 魔数校验（`dex\n`）+ SHA-256 指纹；
+4. 校验授权 + 指纹一致（`ExtGrant.isGranted`）；
+5. `DexClassLoader` 加载，optDir 用 `getCodeCacheDir()/ext/`；
+6. 扫描 dex 所有类，找实现 `IGpshpExtension` 的非接口、非抽象类；
+7. 实例化（无参 public 构造）→ `onLoad(host)` → 返回实例。
+
+加载异常转错误文案，不抛堆栈给插件。
+
+#### 6.9.6 授权（ExtGrant）
+
+- `grant_ext_<id>` = `1|<ts>|<sha256(.dex 字节)>`，独立偏好 `gpshp_ext_plugins`，不随备份导出；
+- `meta_ext_<id>` = `id|name|version`（插件 onLoad 自报，仅供列表显示）；
+- `.dex` 内容改了指纹变，原授权自动失效，详情弹窗标注「已失效（.dex 内容已变）」，需重新授权。
+
+#### 6.9.7 插件作者速写示例
+
+```java
+// MyExt.java（编译后 d8 出 my_ext.dex）
+package com.gpshp.tracker;
+import com.gpshp.tracker.*;
+
+public class MyExt implements IGpshpExtension {
+    private GpshpHost host;
+    public String onLoad(GpshpHost host) {
+        this.host = host;
+        host.register("my_ext", "我的扩展", "1.0");
+        return null;  // 加载成功
+    }
+    public String onCommand(String cmd, String[] args) {
+        if ("status".equals(cmd)) return host.statusSummary();
+        if ("lap".equals(cmd)) return host.execAction("lap") ? "ok" : "fail";
+        return null;  // 不支持
+    }
+    public void onUnload() { }
+}
+```
+
+编译：`javac -source 8 -target 8 -cp gpshp-api.jar MyExt.java` → `d8 --output my_ext.dex MyExt.class`（`gpshp-api.jar` 可从开源仓库的 `IGpshpExtension.java` / `GpshpHost.java` 打包）。
+
+#### 6.9.8 安全边界（诚实说明）
+
+DEX 可执行任意代码，门面只是**最小暴露**，不是**绝对沙箱**——插件仍可能通过反射拿到 `Context` / 联网 / 读文件。多重开关是**管控 + 用户知情批准**，不是物理隔绝。GPSHP 离线、无账号、不存敏感数据，恶意 DEX 能偷的主要是轨迹与定位，风险有但不至灾难级。**仅在你信任插件来源时安装。**

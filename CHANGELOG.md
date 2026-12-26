@@ -1,5 +1,17 @@
 # 版本记录
 
+## v1.9.11
+
+- **新增 DEX 扩展插件（可执行任意代码，BETA，门槛最高，风险自负）**：v1.9.4 起 JSON 声明式插件只能看宿主已有数据 / 受控戳动作，插件带不来新内容、新逻辑。本次引入 `.dex` 字节码扩展插件，让插件能执行任意 Java 代码，获得真正的扩展能力。
+- 形态：扩展插件是 `.dex` 文件（d8 编译产出），放 `GPSHP/BETA/plugins/ext/`；文件名即插件 id；`.dex` 里需有一个类实现 `IGpshpExtension` 接口（自由命名，宿主扫描找到）；上限 2 MB。
+- 门槛（纵深防御，默认全关）：层1 实验性功能总开关 → 层2 插件系统开关 → 层3 可额外扩展插件批准 → 层4 额外内容插件执行命令批准 → 层5 逐插件授权 + `.dex` SHA-256 指纹绑定。层4 从关→开且层3已开时弹风险警告（不受官方可控、概不负责）；层1/层2 关闭时层3/4 强制关闭。
+- 门面 `GpshpHost`（中等能力，不暴露 Context / 文件 / 网络）：读状态（statusSummary/isTracking/isPaused/pointCount/distanceMeters/heartRate，不含坐标）、调已有动作（pause/resume/lap/stop，无 start）、写自定义标记（markWaypoint/setField）。
+- 加载 `ExtLoader`：5 层开关全开 → 文件名校验 → 读字节 + 魔数校验 + 指纹 → 授权校验 → `DexClassLoader` 加载 → 扫描 `IGpshpExtension` 实现类 → 实例化 → `onLoad(host)`。
+- 授权 `ExtGrant`：`grant_ext_<id>` = `1|ts|sha256(.dex)`，独立偏好 `gpshp_ext_plugins`；内容改了指纹变，授权自动失效。
+- 安全边界：DEX 可执行任意代码，门面是最小暴露不是绝对沙箱（反射可绕过）；多重开关是管控 + 用户知情批准，不是物理隔绝。
+- 新增源码：`IGpshpExtension`/`GpshpHost`/`ExtApproval`/`ExtGrant`/`ExtLoader`/`ExtWarnDialog`；修改 `Experimental`/`MainActivity`；版本 37 / 1.9.11，40 个 Java 文件，无新增第三方库（`DexClassLoader` 是系统类）。
+- 测试：`TestV1911`（95 项）全部通过；APK 242,629 字节（约 237 KB）。
+
 ## v1.9.10
 
 - **修复「通知权限」误报未授权**：Android 13 以下没有 `POST_NOTIFICATIONS` 运行时权限，直接 `checkSelfPermission(POST_NOTIFICATIONS)` 会永远返回 DENIED——即使用户在系统里开着通知，调试工具窗口的「系统权限」行仍显示「通知 未授予」。

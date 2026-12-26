@@ -26,6 +26,8 @@ public final class Experimental {
 
     public static final String ID_NEARBY = "nearby";
     public static final String ID_PLUGIN = "plugin";
+    /** v1.9.11 额外内容扩展（DEX）：可执行任意代码的扩展插件，需双层批准 + 逐插件授权。 */
+    public static final String ID_EXT = "ext";
 
     /** 容器顶部风险提示。 */
     public static final String WARN_NOTE =
@@ -61,6 +63,10 @@ public final class Experimental {
             // 仍然默认关闭，且关闭时网关组件禁用、API 完全不可用。
             new Module(ID_PLUGIN, "插件系统",
                     "允许已授权的第三方 App 通过受控网关读取记录状态摘要（不含坐标），并控制已开始的记录（暂停 / 继续 / 计圈 / 停止）；同时启用 JSON 声明式插件（默认内置「调试工具」，可弹出可移动调试浮窗，可加载其他 JSON 插件，不加载代码）。默认关闭；关闭时网关组件禁用、所有插件停用，API 完全不可用；插件不能启动新记录、不能读取轨迹或坐标。",
+                    false, false),
+            // v1.9.11 额外内容扩展（DEX）：可执行任意代码，门槛最高，风险自负。
+            new Module(ID_EXT, "额外内容扩展（DEX）",
+                    "允许加载 .dex 字节码扩展插件（可执行任意代码，能力远大于 JSON 声明式插件）。需依次开启「可额外扩展插件批准」与「额外内容插件执行命令批准」两层开关，并逐插件授权（绑定 .dex 内容指纹，内容改了自动失效）。默认关闭；扩展插件不受官方可控，存在数据丢失 / 隐私泄露 / 轨迹被篡改等风险，风险由安装者自负。",
                     false, false)
     };
 

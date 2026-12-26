@@ -26,7 +26,7 @@ import java.util.Map;
  * - 所有原始读数一字不改写入原样日志 RAW_SENSOR（含 sensor type/name、timestampNs、
  *   accuracy、values 原始 float 数组），并按 2 秒汇总写入 .data 的 SENSOR 行。
  * - 高度：气压计优先（标准大气压公式，支持 GPS 反推 p0 与手动校零）；
- *   无气压计机型自动降级为 GNSS 海拔。
+ *   无气压计（部分机型）自动降级为 GNSS 海拔。
  * - 日志频率可切换（1Hz / 5Hz / 关闭），默认 1Hz，避免高频传感器塞爆存储。
  */
 public class SensorHub implements SensorEventListener {

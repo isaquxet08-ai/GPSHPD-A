@@ -1,0 +1,80 @@
+package com.gpshp.tracker;
+
+/**
+ * v1.9.11 扩展插件门面：宿主暴露给 DEX 插件的受限能力集合。
+ *
+ * 设计原则：
+ *  · 门面是宿主与插件之间唯一的交互通道；
+ *  · 不暴露 Context / 文件句柄 / 网络 / ClassLoader ——插件拿不到这些；
+ *  · 能力分三档（本版为「中等」）：
+ *      - 读状态：记录状态摘要（不含坐标）、是否记录中、点数、距离、心率；
+ *      - 调已有动作：pause / resume / lap / stop（不能 start，不能越权启动新记录）；
+ *      - 写自定义标记：往当前轨迹写带 tag/note 的标记点、写自定义字段；
+ *  · 所有方法都由宿主在主线程或受控线程调用，插件不应假设线程上下文；
+ *  · 插件不应长期持有 host 引用做轮询——onUnload 后 host 方法会失效（返回默认值）。
+ *
+ * 注意：DEX 插件可执行任意代码，门面只是「最小暴露」而非「绝对沙箱」。
+ * 插件仍可能通过反射绕过门面拿到 Context，风险由安装者承担。
+ */
+public interface GpshpHost {
+
+    /**
+     * 插件在 onLoad 时调用，自报元数据。宿主记录后用于列表显示与日志。
+     *
+     * @param id      插件 id（小写字母开头，a-z 0-9 _，最长 32 位；应与 .dex 文件名一致）
+     * @param name    显示名（最长 24 字）
+     * @param version 版本（最长 16 字符）
+     * @return true 表示宿主接受了元数据；false 表示 id 非法或已被占用
+     */
+    boolean register(String id, String name, String version);
+
+    // ===================== 读状态（不含坐标） =====================
+
+    /** 记录状态摘要文本（与受控面板 status 一致，不含坐标）。 */
+    String statusSummary();
+
+    /** 当前是否正在记录。 */
+    boolean isTracking();
+
+    /** 当前记录是否已暂停。 */
+    boolean isPaused();
+
+    /** 当前轨迹点数。 */
+    int pointCount();
+
+    /** 当前累计距离（米）。未记录或无数据返回 -1。 */
+    double distanceMeters();
+
+    /** 当前心率（bpm）。未连接返回 0。 */
+    int heartRate();
+
+    // ===================== 调用已有动作 =====================
+
+    /**
+     * 执行一个已有动作。
+     *
+     * @param action pause / resume / lap / stop（不支持 start）
+     * @return true 表示执行成功；false 表示动作不支持或前置条件不满足（如未记录）
+     */
+    boolean execAction(String action);
+
+    // ===================== 写自定义标记进轨迹 =====================
+
+    /**
+     * 往当前轨迹写一个带标签与备注的标记点（不计入距离，只记录位置 + 时间 + 标记）。
+     *
+     * @param tag  标签（简短，如 "water" / "rest"）
+     * @param note 备注（可空）
+     * @return true 表示写入成功；false 表示未在记录中或无定位
+     */
+    boolean markWaypoint(String tag, String note);
+
+    /**
+     * 写一个自定义字段到当前记录元数据（key-value，用于导出时附加）。
+     *
+     * @param key   字段名（小写字母开头，a-z 0-9 _，最长 32 位）
+     * @param value 字段值（最长 128 字符）
+     * @return true 表示写入成功
+     */
+    boolean setField(String key, String value);
+}
