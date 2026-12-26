@@ -2035,9 +2035,7 @@ public class MainActivity extends Activity {
         SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
         final boolean batt = isBatteryWhitelisted();
         final boolean bg = hasBgLocationPermission();
-        final boolean notif = Build.VERSION.SDK_INT < 33
-                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                        == PackageManager.PERMISSION_GRANTED;
+        final boolean notif = NotifyPerm.allowed(this);
         boolean allGood = batt && bg && notif;
         if (!manual) {
             if (allGood) return;

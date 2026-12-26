@@ -400,7 +400,7 @@ public class DebugToolActivity extends Activity {
         } catch (Throwable ignored) { }
         d.permissions = "精确定位 " + permText(android.Manifest.permission.ACCESS_FINE_LOCATION)
                 + " · 后台定位 " + permText(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-                + " · 通知 " + permText(android.Manifest.permission.POST_NOTIFICATIONS)
+                + " · 通知 " + NotifyPerm.text(this)
                 + " · 活动识别 " + permText(android.Manifest.permission.ACTIVITY_RECOGNITION)
                 + " · 身体传感器 " + permText(android.Manifest.permission.BODY_SENSORS);
         try {

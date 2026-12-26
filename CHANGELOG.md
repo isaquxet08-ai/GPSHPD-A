@@ -1,5 +1,17 @@
 # 版本记录
 
+## v1.9.10
+
+- **修复「通知权限」误报未授权**：Android 13 以下没有 `POST_NOTIFICATIONS` 运行时权限，直接 `checkSelfPermission(POST_NOTIFICATIONS)` 会永远返回 DENIED——即使用户在系统里开着通知，调试工具窗口的「系统权限」行仍显示「通知 未授予」。
+- 新增 `NotifyPerm` 统一判定与文案：
+  - Android 13+ 先检查 `POST_NOTIFICATIONS` 运行时权限；
+  - 所有版本再检查系统通知总开关 `NotificationManager.areNotificationsEnabled()`（系统里关掉通知也会如实显示未授予）；
+  - 判定异常时不误报（返回 `true`）；
+  - `text()` →「已授予 / 未授予」用于调试窗口权限行；`allowText()` →「已允许 ✓ / 未允许」用于保活自检。
+- 接入：`DebugToolActivity` 的「· 通知」改用 `NotifyPerm.text(this)`；`MainActivity` 保活自检的 `notif` 改用 `NotifyPerm.allowed(this)`；其余权限行保持原样。
+- **测试**：新增 `TestV200`（28 项：版本分支、权限 + 总开关双查、空值 / 异常保护、两处接入不再直接查 `POST_NOTIFICATIONS`、文案保持、清单版本）；`TestV197–V199` 版本断言同步更新；`TestV182–V200` 全部通过。
+- 体积：APK 234,437 字节（约 229 KB），versionCode 36 / 1.9.10，34 个 Java 文件，无第三方库，原调试签名不变；清单未新增权限。
+
 ## v1.9.9
 
 - **修复「JSON 插件」只弹说明不显示列表**：旧实现把长说明与列表塞进同一个 `AlertDialog`（`setMessage` + `setItems`），在部分 ROM / 主题下列表被说明区挤出屏幕或只显示说明，点开后无法选择插件、无法加载或移除。
