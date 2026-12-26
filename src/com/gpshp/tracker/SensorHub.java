@@ -84,9 +84,11 @@ public class SensorHub implements SensorEventListener {
     private boolean hasCompass = false;
     private float rawAzimuthDeg = -1f;
     private float smoothAzimuth = -1f;
-    private final float[] bearingWindow = new float[7];
+    private final float[] bearingWindow = new float[9];
     private int bearingWindowCount = 0;
     private int bearingWindowIdx = 0;
+    // v1.8.3 大角度偏差需持续一段时间才快速跟随，避免瞬时噪声把箭头甩出去
+    private long fastFollowSince = 0;
     private final float[] gravityVec = new float[3];
     private final float[] magVec = new float[3];
     private boolean gravityInit = false;
@@ -254,6 +256,7 @@ public class SensorHub implements SensorEventListener {
         smoothAzimuth = -1f;
         bearingWindowCount = 0;
         bearingWindowIdx = 0;
+        fastFollowSince = 0;
         lastBroadcastAzimuth = -999f;
         hasGravitySensor = false;
         gravityInit = false;
@@ -460,8 +463,6 @@ public class SensorHub implements SensorEventListener {
                 if (v.length >= 3 && (v[0] != 0 || v[1] != 0 || v[2] != 0 || v.length > 3)) {
                     float[] R = new float[9];
                     SensorManager.getRotationMatrixFromVector(R, v);
-                    float[] ori = new float[3];
-                    SensorManager.getOrientation(R, ori);
                     // 有原始地磁读数时沿用磁干扰屏蔽，避免融合矢量被强磁带偏
                     float magStrength = magInit ? (float) Math.sqrt(magVec[0] * magVec[0]
                             + magVec[1] * magVec[1] + magVec[2] * magVec[2]) : 45f;
@@ -470,7 +471,8 @@ public class SensorHub implements SensorEventListener {
                     } else {
                         compassPriority = prio;
                         compassSource = src;
-                        computeStableBearing(norm360((float) Math.toDegrees(ori[0])), wall, magStrength);
+                        // v1.8.3 用水平投影求方位，解决竖握手机时 getOrientation 的万向节死锁放大
+                        computeStableBearing(azimuthFromRotationMatrix(R), wall, magStrength);
                     }
                 }
                 break;
@@ -548,17 +550,20 @@ public class SensorHub implements SensorEventListener {
                 float[] R = new float[9];
                 float[] I = new float[9];
                 if (SensorManager.getRotationMatrix(R, I, gravityVec, magVec)) {
-                    float[] ori = new float[3];
-                    SensorManager.getOrientation(R, ori);
                     compassPriority = 1;
                     compassSource = "GRAVITY+MAG";
-                    computeStableBearing(norm360((float) Math.toDegrees(ori[0])), wall, magStrength);
+                    // v1.8.3 同样改用水平投影方位，避免大倾角下方位角被放大
+                    computeStableBearing(azimuthFromRotationMatrix(R), wall, magStrength);
                 }
             }
         }
     }
 
-    /** 圆周中值（去瞬时尖峰）+ 自适应低通（小幅抖动强平滑、明显转身快跟随）+ 死区广播。 */
+    /**
+     * 圆周中值（去瞬时尖峰）+ 自适应低通 + 死区广播。
+     * v1.8.3：窗口从 7 扩到 9，小幅抖动抑制更强；大角度偏差需持续 350ms 才快跟随，
+     * 避免磁干扰 / 噪声把蓝色箭头瞬间甩出 45°–90°。
+     */
     private void computeStableBearing(float raw, long wall, float magStrength) {
         rawAzimuthDeg = raw;
         if (smoothAzimuth < 0) smoothAzimuth = raw;
@@ -573,7 +578,13 @@ public class SensorHub implements SensorEventListener {
         float median = norm360(smoothAzimuth + diffs[bearingWindowCount / 2]);
         float d = angleDiff(median, smoothAzimuth);
         float abs = Math.abs(d);
-        float alpha = abs < 6f ? 0.18f : (abs > 35f ? 0.70f : 0.38f);
+        if (abs > 30f) {
+            if (fastFollowSince == 0L) fastFollowSince = wall;
+        } else {
+            fastFollowSince = 0L;
+        }
+        boolean sustainedTurn = fastFollowSince != 0L && wall - fastFollowSince >= 350L;
+        float alpha = adaptiveAlpha(abs, sustainedTurn);
         smoothAzimuth = norm360(smoothAzimuth + d * alpha);
         azimuthDeg = smoothAzimuth;
         hasCompass = true;
@@ -581,6 +592,7 @@ public class SensorHub implements SensorEventListener {
             lastCompassLogMs = wall;
             RawLogger.write(ctx, "RAW_COMPASS",
                     "rawDeg=" + raw + "|medianDeg=" + median + "|stableDeg=" + smoothAzimuth
+                            + "|alpha=" + alpha
                             + "|magStrengthuT=" + magStrength + "|gravity="
                             + gravityVec[0] + "," + gravityVec[1] + "," + gravityVec[2]
                             + "|mag=" + magVec[0] + "," + magVec[1] + "," + magVec[2]);
@@ -588,11 +600,52 @@ public class SensorHub implements SensorEventListener {
         notifyBearing(wall);
     }
 
+    /**
+     * 从设备到世界（X 东 / Y 北 / Z 天）的旋转矩阵求手机朝向方位角（磁北为 0，顺时针为正）。
+     * 取机身顶端 +Y 与背面 -Z 在水平面投影的加权和：
+     * - 平放时 Y 水平投影最大，结果与原来的 atan2(R[1], R[4]) 完全一致；
+     * - 竖握时 Y 几乎垂直、投影趋近 0，改用 -Z（手机背面朝向）的水平投影；
+     * - 两者按水平投影长度的平方加权，中间姿态平滑过渡，避免 getOrientation 在俯仰接近 ±90° 时
+     *   因 atan2(≈0, ≈0) 把 1° 的轻微倾斜放大成几十度的跳动。
+     */
+    public static float azimuthFromRotationMatrix(float[] R) {
+        if (R == null || R.length < 9) return 0f;
+        float ye = R[1], yn = R[4];
+        float ze = -R[2], zn = -R[5];
+        float hy = (float) Math.sqrt(ye * ye + yn * yn);
+        float hz = (float) Math.sqrt(ze * ze + zn * zn);
+        float e, n;
+        if (hy < 0.05f && hz < 0.05f) {
+            e = ye;
+            n = yn;
+        } else {
+            float wy = hy * hy;
+            float wz = hz * hz;
+            e = ye * wy + ze * wz;
+            n = yn * wy + zn * wz;
+        }
+        if (e == 0f && n == 0f) return 0f;
+        return norm360((float) Math.toDegrees(Math.atan2(e, n)));
+    }
+
+    /**
+     * 自适应低通系数：偏差越小越稳（几乎不动），偏差越大跟随越快。
+     * 大角度（>30°）只有持续 350ms 以上才用快速系数，瞬时跳变仍按慢速处理。
+     */
+    public static float adaptiveAlpha(float absDiffDeg, boolean sustainedTurn) {
+        if (absDiffDeg < 2.0f) return 0.05f;
+        if (absDiffDeg < 6.0f) return 0.10f;
+        if (absDiffDeg < 15.0f) return 0.18f;
+        if (absDiffDeg > 30.0f) return sustainedTurn ? 0.42f : 0.20f;
+        return 0.22f;
+    }
+
     private void notifyBearing(long wall) {
         if (listener == null || smoothAzimuth < 0) return;
         float diff = lastBroadcastAzimuth < -900f
                 ? 360f : Math.abs(angleDiff(smoothAzimuth, lastBroadcastAzimuth));
-        if (wall - lastBearingMs >= 80L && (diff >= 1.5f || lastBroadcastAzimuth < -900f)) {
+        // v1.8.3 死区从 1.5° 提到 2.0°、最短间隔 80ms → 120ms，箭头更稳且减少重绘
+        if (wall - lastBearingMs >= 120L && (diff >= 2.0f || lastBroadcastAzimuth < -900f)) {
             lastBearingMs = wall;
             lastBroadcastAzimuth = smoothAzimuth;
             listener.onCompassBearing(smoothAzimuth);
