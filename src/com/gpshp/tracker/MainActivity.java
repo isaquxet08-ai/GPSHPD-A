@@ -2702,7 +2702,7 @@ public class MainActivity extends Activity {
         if (btnPluginJson != null) btnPluginJson.setText("JSON 插件（" + JsonPlugin.installedCount(this) + "）");
         if (tvPluginState != null) {
             tvPluginState.setText(on
-                    ? "API 已对 " + n + " 个已授权插件开放；网关组件已启用。内置「调试工具」已启用，点「JSON 插件」打开；可加载 JSON 声明式插件。"
+                    ? "API 已对 " + n + " 个已授权插件开放；网关组件已启用。内置「调试工具」已启用：点「JSON 插件」打开 Activity 可移动调试窗口（底层全部采集信息）。"
                     : "API 已关闭：网关组件禁用。内置「调试工具」与已加载的 JSON 插件均不启用。");
         }
     }
@@ -2722,7 +2722,8 @@ public class MainActivity extends Activity {
                 .setMessage("开启后，只有你在「授权插件」里逐个授权的第三方 App 才能通过受控网关：\n\n"
                         + "· 读取记录状态摘要（不含坐标、不含轨迹文件）\n"
                         + "· 控制已开始的记录：暂停 / 继续 / 计圈 / 停止并保存\n\n"
-                        + "同时启用默认安装的内置 JSON 插件「调试工具」（可移动调试浮窗，只显示本机调试字段），"
+                        + "同时启用默认安装的内置 JSON 插件「调试工具」（Activity 可移动调试窗口，"
+                        + "显示本机底层全部采集信息：GNSS / 记录 / 全部传感器 / 系统权限 / 插件 / 原样日志），"
                         + "也可加载其他 JSON 声明式插件（不加载代码）。\n\n"
                         + "插件不能启动新记录，不能读取坐标或历史轨迹。关闭插件系统或实验性功能后网关组件立即禁用，所有调用被拒。")
                 .setPositiveButton("开启", new DialogInterface.OnClickListener() {
@@ -2874,19 +2875,25 @@ public class MainActivity extends Activity {
         }
         final ArrayList<String> items = new ArrayList<>();
         for (JsonPlugin.Plugin p : list) {
+            boolean isDebugWindow = JsonPlugin.TYPE_DEBUG.equals(p.type);
             boolean open = debugOverlayShowing && debugOverlayPlugin != null
                     && debugOverlayPlugin.id.equals(p.id);
+            String act;
+            if (isDebugWindow) act = "打开 Activity 调试窗口";
+            else act = open ? "浮窗已打开，点击关闭" : "打开声明浮窗";
             items.add((p.builtin ? "内置" : "已加载") + " · " + p.name + " v" + p.version
-                    + "（" + (open ? "浮窗已打开，点击关闭" : "点击打开") + "）");
+                    + "（" + act + "）");
         }
         items.add("＋ 加载 JSON 插件文件…");
         if (!users.isEmpty()) items.add("移除已加载的 JSON 插件…");
         new AlertDialog.Builder(this)
                 .setTitle("JSON 插件 · " + Experimental.BADGE)
-                .setMessage("声明式 JSON 插件：不加载代码、不申请新权限，只能从白名单字段里选择并显示为可移动调试浮窗。"
+                .setMessage("声明式 JSON 插件：不加载代码、不申请新权限。\n"
+                        + "· type = debug：打开 Activity 可移动调试窗口（内置「调试工具」，显示底层全部采集信息）；\n"
+                        + "· type = overlay：从白名单字段里选择并显示为应用内调试浮窗。\n"
                         + "内置「调试工具」默认已安装；插件系统关闭时全部不启用。\n"
-                        + "JSON 首部必须是对象（以 { 开头），gpshp_plugin = 1，type = overlay。\n"
-                        + "可用字段：" + JsonPlugin.fieldListText())
+                        + "JSON 首部必须是对象（以 { 开头），gpshp_plugin = 1。\n"
+                        + "overlay 可用字段：" + JsonPlugin.fieldListText())
                 .setItems(items.toArray(new String[0]), new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) {
                         if (which < list.size()) {
@@ -2953,13 +2960,18 @@ public class MainActivity extends Activity {
         }
         refreshPluginUi();
         final JsonPlugin.Plugin p = loaded;
+        final boolean typeDebug = JsonPlugin.TYPE_DEBUG.equals(p.type);
         new AlertDialog.Builder(this)
                 .setTitle("已加载插件「" + p.name + "」")
                 .setMessage("id：" + p.id + "\n版本：" + p.version + "\n类型：" + p.type
-                        + "（仅调试浮窗）\n浮窗标题：" + p.title + "\n字段 " + p.fields.length
-                        + " 个 · 刷新 " + p.refreshMs + " ms\n\n声明式 JSON 插件，不执行任何外部代码。")
-                .setPositiveButton("打开调试浮窗", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int which) { showDebugOverlay(p); }
+                        + (typeDebug ? "（Activity 可移动调试窗口，显示底层全部采集信息）"
+                                : "（应用内声明浮窗）")
+                        + "\n标题：" + p.title + "\n"
+                        + (typeDebug ? "" : "字段 " + p.fields.length + " 个 · ")
+                        + "刷新 " + p.refreshMs + " ms\n\n声明式 JSON 插件，不执行任何外部代码。")
+                .setPositiveButton(typeDebug ? "打开调试窗口" : "打开调试浮窗",
+                        new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) { openJsonPlugin(p); }
                 })
                 .setNegativeButton("关闭", null)
                 .show();
@@ -2993,10 +3005,41 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    /** 按插件声明的 type 打开：debug → Activity 可移动调试窗口；overlay → 应用内声明浮窗。 */
+    private void openJsonPlugin(JsonPlugin.Plugin p) {
+        if (p == null) return;
+        if (JsonPlugin.TYPE_DEBUG.equals(p.type)) openDebugToolWindow(p);
+        else showDebugOverlay(p);
+    }
+
+    /** v1.9.5 打开调试工具 Activity 可移动窗口（底层全部采集信息，插件系统关闭即停用）。 */
+    private void openDebugToolWindow(JsonPlugin.Plugin p) {
+        if (p == null) return;
+        if (!PluginTrust.isSystemEnabled(this)) {
+            Toast.makeText(this, "插件系统未开启，「" + p.name + "」不启用", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Intent i = new Intent(this, DebugToolActivity.class);
+        i.putExtra(DebugToolActivity.EXTRA_TITLE, p.title);
+        i.putExtra(DebugToolActivity.EXTRA_REFRESH_MS, p.refreshMs);
+        i.putExtra(DebugToolActivity.EXTRA_PLUGIN_ID, p.id);
+        i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        try {
+            startActivity(i);
+            RawLogger.write(this, "EVENT", "DEBUG_WINDOW_OPEN|plugin=" + p.id);
+        } catch (Throwable t) {
+            Toast.makeText(this, "无法打开调试窗口：" + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void toggleJsonPlugin(final JsonPlugin.Plugin p) {
         if (p == null) return;
         if (!PluginTrust.isSystemEnabled(this)) {
             Toast.makeText(this, "插件系统未开启，「" + p.name + "」不启用", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (JsonPlugin.TYPE_DEBUG.equals(p.type)) {
+            openDebugToolWindow(p);
             return;
         }
         if (debugOverlayShowing && debugOverlayPlugin != null && debugOverlayPlugin.id.equals(p.id)) {

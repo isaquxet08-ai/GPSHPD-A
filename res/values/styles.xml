@@ -7,4 +7,17 @@
         <item name="android:windowBackground">@color/gpshp_bg</item>
         <item name="android:statusBarColor">@color/gpshp_red_dark</item>
     </style>
+
+    <!-- v1.9.5 实验性功能 · 调试工具：应用内浮动 Activity 窗口（可拖动，非系统悬浮窗） -->
+    <style name="GpshpDebugTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowIsFloating">true</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowCloseOnTouchOutside">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
 </resources>

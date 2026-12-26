@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.gpshp.tracker"
-    android:versionCode="30"
-    android:versionName="1.9.4">
+    android:versionCode="31"
+    android:versionName="1.9.5">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
 
@@ -75,6 +75,16 @@
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- v1.9.5 实验性功能 · 调试工具：应用内浮动 Activity 窗口（可拖动显示底层全部采集信息）；
+             不导出、不进最近任务，只能由本应用在插件系统开启时启动 -->
+        <activity
+            android:name=".DebugToolActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:theme="@style/GpshpDebugTheme"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
 
         <service
             android:name=".TrackService"

@@ -2,25 +2,11 @@
   "gpshp_plugin": 1,
   "id": "debug_tool",
   "name": "调试工具",
-  "version": "1.0",
-  "type": "overlay",
-  "description": "在屏幕顶部显示可移动的实时调试信息浮窗。默认安装；插件系统关闭时不启用。",
-  "overlay": {
-    "title": "调试信息",
-    "refresh_ms": 1000,
-    "fields": [
-      "time",
-      "position",
-      "accuracy",
-      "satellites",
-      "speed",
-      "bearing",
-      "hr",
-      "record",
-      "points",
-      "distance",
-      "plugin_api",
-      "nearby"
-    ]
+  "version": "2.0",
+  "type": "debug",
+  "description": "打开 Activity 可移动调试窗口，实时显示底层全部采集信息（GNSS、记录指标、全部传感器、系统权限、插件状态、原样日志）。默认安装；插件系统关闭时不启用。",
+  "debug": {
+    "title": "调试工具 · 底层数据",
+    "refresh_ms": 1000
   }
 }

@@ -329,6 +329,11 @@ public class SensorHub implements SensorEventListener {
         return new LinkedHashMap<>(latestValues);
     }
 
+    /** 各类传感器最新原始读数对应的传感器名称（v1.9.5 调试窗口显示用）。 */
+    public synchronized Map<Integer, String> latestNameSnapshot() {
+        return new LinkedHashMap<>(latestNames);
+    }
+
     /**
      * 跳绳次数估算：加速度合量高出慢跟随重力基线 4.0 m/s² 记一次，回落到 1.2 m/s² 以下重新预备，
      * 不应期 180 ms（上限约 330 次/分），避免一次跳跃/落地抖动被计成多次。

@@ -19,16 +19,29 @@ import java.util.Map;
  *
  * 定位：
  *  · 插件文件是纯 JSON 文本（第一个非空字符必须是 {），不加载任何代码 / dex / 脚本；
- *  · 仅支持 type = "overlay"：由宿主在应用内渲染一个可移动的调试信息浮窗；
+ *  · 支持两种类型：
+ *      - type = "debug"：打开内置的 {@link DebugToolActivity}（Activity 可移动窗口，
+ *        显示底层全部采集信息：GNSS / 记录 / 全部传感器 / 系统 / 插件 / 原样日志）；
+ *      - type = "overlay"：由宿主在应用内渲染一个按字段白名单显示的可移动调试浮窗；
+ *  · 内置插件「调试工具」（id = debug_tool，type = debug）默认安装，插件系统关闭时不启用；
  *  · 字段只能从宿主白名单里选择，内容全部由宿主提供，插件无法读取文件、网络或任意数据；
- *  · 内置插件「调试工具」（id = debug_tool）默认安装，插件系统关闭时不启用；
  *  · 插件系统（PluginTrust.isSystemEnabled）关闭时，所有 JSON 插件（含内置）都不启用。
  *
- * 插件 JSON 示例：
+ * 插件 JSON 示例（type = debug）：
  * {
  *   "gpshp_plugin": 1,
  *   "id": "debug_tool",
  *   "name": "调试工具",
+ *   "version": "2.0",
+ *   "type": "debug",
+ *   "debug": { "title": "调试工具 · 底层数据", "refresh_ms": 1000 }
+ * }
+ *
+ * 插件 JSON 示例（type = overlay）：
+ * {
+ *   "gpshp_plugin": 1,
+ *   "id": "my_plugin",
+ *   "name": "我的插件",
  *   "version": "1.0",
  *   "type": "overlay",
  *   "overlay": { "title": "调试信息", "refresh_ms": 1000, "fields": ["time", "position"] }
@@ -40,6 +53,7 @@ public final class JsonPlugin {
     public static final String KEY_SCHEMA = "gpshp_plugin";
     public static final int SCHEMA_VERSION = 1;
     public static final String TYPE_OVERLAY = "overlay";
+    public static final String TYPE_DEBUG = "debug";
     public static final String BUILTIN_ID = "debug_tool";
     public static final String BUILTIN_NAME = "调试工具";
 
@@ -196,8 +210,10 @@ public final class JsonPlugin {
         Object tv = root.get("type");
         if (!(tv instanceof String)) return fail("缺少插件类型 type");
         String type = ((String) tv).trim().toLowerCase(Locale.US);
-        if (!TYPE_OVERLAY.equals(type)) {
-            return fail("不支持的插件类型：" + tv + "（目前仅支持 " + TYPE_OVERLAY + " 调试浮窗）");
+        boolean isDebug = TYPE_DEBUG.equals(type);
+        if (!isDebug && !TYPE_OVERLAY.equals(type)) {
+            return fail("不支持的插件类型：" + tv + "（支持 " + TYPE_DEBUG + " 调试窗口 / "
+                    + TYPE_OVERLAY + " 声明浮窗）");
         }
 
         Object iv = root.get("id");
@@ -225,26 +241,32 @@ public final class JsonPlugin {
             }
         }
 
-        Object ov = root.get("overlay");
-        if (!(ov instanceof Map)) return fail("缺少 overlay 配置");
-        Map<?, ?> overlay = (Map<?, ?>) ov;
+        String cfgKey = isDebug ? "debug" : "overlay";
+        Object ov = root.get(cfgKey);
+        if (ov == null && isDebug) {
+            // 兼容：debug 类型也接受 overlay 配置块（title / refresh_ms）
+            ov = root.get("overlay");
+            if (ov != null) cfgKey = "overlay";
+        }
+        if (!(ov instanceof Map)) return fail("缺少 " + cfgKey + " 配置");
+        Map<?, ?> cfg = (Map<?, ?>) ov;
 
         String title = name;
-        Object ttl = overlay.get("title");
+        Object ttl = cfg.get("title");
         if (ttl != null) {
-            if (!(ttl instanceof String)) return fail("overlay.title 必须是字符串");
+            if (!(ttl instanceof String)) return fail(cfgKey + ".title 必须是字符串");
             String s = ((String) ttl).trim();
             if (!s.isEmpty()) title = s;
             if (title.length() > MAX_TITLE_LEN) {
-                return fail("overlay.title 过长（最多 " + MAX_TITLE_LEN + " 字）");
+                return fail(cfgKey + ".title 过长（最多 " + MAX_TITLE_LEN + " 字）");
             }
         }
 
         int refresh = DEFAULT_REFRESH_MS;
-        Object rv = overlay.get("refresh_ms");
+        Object rv = cfg.get("refresh_ms");
         if (rv != null) {
             if (!(rv instanceof Number) || !isIntegral((Number) rv)) {
-                return fail("overlay.refresh_ms 必须是整数");
+                return fail(cfgKey + ".refresh_ms 必须是整数");
             }
             long ms = ((Number) rv).longValue();
             if (ms < MIN_REFRESH_MS) ms = MIN_REFRESH_MS;
@@ -252,26 +274,30 @@ public final class JsonPlugin {
             refresh = (int) ms;
         }
 
-        Object fv = overlay.get("fields");
-        if (!(fv instanceof List) || ((List<?>) fv).isEmpty()) {
-            return fail("overlay.fields 必须是非空数组");
-        }
-        List<?> fl = (List<?>) fv;
-        if (fl.size() > MAX_FIELDS) {
-            return fail("overlay.fields 字段过多（最多 " + MAX_FIELDS + " 个）");
-        }
         List<String> fields = new ArrayList<>();
-        for (Object o : fl) {
-            if (!(o instanceof String)) return fail("overlay.fields 只能包含字段名（字符串）");
-            String key = ((String) o).trim().toLowerCase(Locale.US);
-            if (!isKnownField(key)) continue;       // 未知字段忽略，保证向后兼容
-            if (!fields.contains(key)) fields.add(key);
-        }
-        if (fields.isEmpty()) {
-            return fail("overlay.fields 没有可用字段（可用字段：" + fieldListText() + "）");
+        if (isDebug) {
+            // debug 类型固定显示宿主的全部底层采集信息，不需要也不使用 fields 白名单
+        } else {
+            Object fv = cfg.get("fields");
+            if (!(fv instanceof List) || ((List<?>) fv).isEmpty()) {
+                return fail(cfgKey + ".fields 必须是非空数组");
+            }
+            List<?> fl = (List<?>) fv;
+            if (fl.size() > MAX_FIELDS) {
+                return fail(cfgKey + ".fields 字段过多（最多 " + MAX_FIELDS + " 个）");
+            }
+            for (Object o : fl) {
+                if (!(o instanceof String)) return fail(cfgKey + ".fields 只能包含字段名（字符串）");
+                String key = ((String) o).trim().toLowerCase(Locale.US);
+                if (!isKnownField(key)) continue;       // 未知字段忽略，保证向后兼容
+                if (!fields.contains(key)) fields.add(key);
+            }
+            if (fields.isEmpty()) {
+                return fail(cfgKey + ".fields 没有可用字段（可用字段：" + fieldListText() + "）");
+            }
         }
 
-        Plugin plugin = new Plugin(id, name, version, TYPE_OVERLAY, title, refresh,
+        Plugin plugin = new Plugin(id, name, version, type, title, refresh,
                 fields.toArray(new String[0]), BUILTIN_ID.equals(id), t);
         return new Result(plugin, null);
     }

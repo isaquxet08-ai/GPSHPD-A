@@ -209,6 +209,7 @@ public class TrackService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         RawLogger.init(this);
+        sSensors = sensors;
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -852,6 +853,27 @@ public class TrackService extends Service {
         b.putExtra("autoPaused", autoPaused);
         b.putExtra("goalReached", goalReached);
         b.putExtra("jumps", jumpsTotal);
+        // v1.9.5 调试工具：同步本机底层采集快照（仅进程内读取）
+        sHasFix = true;
+        sLat = p.lat; sLon = p.lon; sAlt = p.alt;
+        sElevGain = data.altitudeGainMeters();
+        sAcc = p.accuracy; sSpeed = p.speed; sBearing = heading;
+        sPressure = (float) p.pressureHpa;
+        sProvider = provider;
+        sConstellation = constellation;
+        sGpsSats = gpsSats; sBeidouSats = beidouSats;
+        sGlonassSats = glonassSats; sGalileoSats = galileoSats;
+        sAltSource = sensors.getSource();
+        sSteps = sensors.hasStepSensor() ? sensors.getSteps() : (int) Math.round(totalDistM / 0.7);
+        sStepSource = sensors.hasStepSensor() ? sensors.getStepSource() : "ESTIMATED";
+        sFileName = currentFileName;
+        sMaxHr = maxHrSeen;
+        sCadence = p.cadence;
+        sAvgCadence = cadCount > 0 ? (int) Math.round(cadSum / (double) cadCount) : 0;
+        sLapCount = lapCounter;
+        sJumps = jumpsTotal;
+        sAutoPaused = autoPaused;
+        sFixWallMs = nowMs;
         b.setPackage(getPackageName());
         publishPluginSnapshot();
         try { sendBroadcast(b); } catch (Throwable t) { RawLogger.error(this, "BROADCAST_LOCATION_FAILED", t); }
@@ -920,6 +942,10 @@ public class TrackService extends Service {
         hrClient.setListener(new BleHrClient.Listener() {
             @Override public void onScanResult(String address, String n, int rssi, boolean advertisesHr) { }
             @Override public void onState(String state, boolean connected) {
+                sHrState = (connected ? "已连接" : "未连接")
+                        + (state == null || state.isEmpty() ? "" : " · " + state);
+                sHrDevice = connected ? name : "";
+                if (!connected) sHrRssi = 0;
                 RawLogger.write(TrackService.this, "EVENT", "BLE_HR_STATE|state=" + state + "|connected=" + connected);
                 // 连接状态变化立即通知地图：已连接显示黄色箭头（等待首个 RSSI），断开则隐藏
                 sendHrInfo(connected, name, addr, 0);
@@ -938,6 +964,7 @@ public class TrackService extends Service {
                 }
             }
             @Override public void onRssi(int rssi) {
+                sHrRssi = rssi;
                 // 距离示意：RSSI 变化时刷新地图黄色箭头位置/文案（仅大致距离，不代表方位）
                 sendHrInfo(true, name, addr, rssi);
             }
@@ -971,6 +998,9 @@ public class TrackService extends Service {
         }
         currentHr = 0;
         lastHrMs = 0;
+        sHrState = "未连接";
+        sHrDevice = "";
+        sHrRssi = 0;
         // 暂停 / 停止 / 解绑后清除地图上的黄色手环箭头
         if (had || running) sendHrInfo(false, "", "", 0);
     }
@@ -1431,6 +1461,20 @@ public class TrackService extends Service {
     static volatile int sAvgHr = 0;
     static volatile double sKcal = 0;
 
+    // v1.9.5 调试工具（Activity 可移动窗口）读取的底层采集快照：只在本进程内共享，不写盘、不外传
+    static volatile SensorHub sSensors = null;
+    static volatile boolean sHasFix = false;
+    static volatile double sLat = 0, sLon = 0, sAlt = 0, sElevGain = 0;
+    static volatile float sAcc = 0, sSpeed = 0, sBearing = 0, sPressure = 0;
+    static volatile int sGpsSats = 0, sBeidouSats = 0, sGlonassSats = 0, sGalileoSats = 0;
+    static volatile String sProvider = "", sConstellation = "", sAltSource = "", sStepSource = "";
+    static volatile String sFileName = "";
+    static volatile int sSteps = 0, sMaxHr = 0, sCadence = 0, sAvgCadence = 0, sLapCount = 0, sJumps = 0;
+    static volatile boolean sAutoPaused = false;
+    static volatile long sFixWallMs = 0;
+    static volatile String sHrState = "", sHrDevice = "";
+    static volatile int sHrRssi = 0;
+
     /** 刷新插件状态快照（在状态变化与每次位置广播后调用）。 */
     private void publishPluginSnapshot() {
         try {
@@ -1443,6 +1487,10 @@ public class TrackService extends Service {
             sHr = currentHr;
             sAvgHr = hrCount > 0 ? (int) Math.round(hrSum / (double) hrCount) : 0;
             sKcal = kcalTotal;
+            sFileName = currentFileName;
+            sAutoPaused = autoPaused;
+            sLapCount = lapCounter;
+            sJumps = jumpsTotal;
         } catch (Throwable ignored) { }
     }
 
@@ -1467,6 +1515,7 @@ public class TrackService extends Service {
         sRunning = false;
         sPaused = false;
         sHr = 0;
+        if (sSensors == sensors) sSensors = null;
         RawLogger.flushNow();
         super.onDestroy();
     }
