@@ -81,7 +81,7 @@ public class MainActivity extends Activity {
     private Button btnNearbyToggle, btnNearbyRadius;
     // v1.9.3 实验性功能 · 插件系统（默认关闭；关闭时网关组件禁用，API 完全不可用）
     private Button btnPluginToggle, btnPluginManage, btnPluginJson;
-    private TextView tvPluginState;
+    private TextView tvPluginState, tvBetaDir;
     // v1.9.4 插件系统 · JSON 声明式插件（内置「调试工具」默认安装，插件系统关闭时不启用）
     private View debugOverlay;
     private TextView tvDebugOverlayContent;
@@ -1892,6 +1892,7 @@ public class MainActivity extends Activity {
             btnNearbyToggle = btnNearbyRadius = null;
             btnPluginToggle = btnPluginManage = btnPluginJson = null;
             tvPluginState = null;
+            tvBetaDir = null;
         }
         if (rootLayout != null) {
             rootLayout.setBackgroundColor(Color.parseColor(night ? "#121212" : "#F5F5F5"));
@@ -2304,6 +2305,8 @@ public class MainActivity extends Activity {
         if (scanErr != null && tvNearbyPeers != null) tvNearbyPeers.setText("扫描未启动：" + scanErr);
         nearbyHandler.removeCallbacks(nearbyTick);
         nearbyHandler.post(nearbyTick);
+        // v1.9.7 总开关已开启时补齐 GPSHP/BETA（含 plugins/）目录与示例文件
+        BetaDir.ensureCreated(this);
         refreshNearbyUi();
         refreshPluginUi();
     }
@@ -2447,6 +2450,14 @@ public class MainActivity extends Activity {
         tvPluginState.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10);
         tvPluginState.setTextColor(Color.parseColor(night ? "#E0E0E0" : "#424242"));
         box.addView(tvPluginState);
+
+        // v1.9.7 实验性功能外置目录（GPSHP/BETA/，与 data 同级；仅总开关开启时创建）
+        tvBetaDir = new TextView(this);
+        tvBetaDir.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10);
+        tvBetaDir.setTextColor(Color.parseColor(night ? "#BDBDBD" : "#616161"));
+        tvBetaDir.setLineSpacing(0f, 1.1f);
+        tvBetaDir.setPadding(0, dp(3), 0, 0);
+        box.addView(tvBetaDir);
 
         // v1.9.4 JSON 声明式插件：内置「调试工具」默认安装，插件系统关闭时不启用
         btnPluginJson = nearbySmallButton("JSON 插件（" + JsonPlugin.installedCount(this) + "）", night);
@@ -2711,6 +2722,16 @@ public class MainActivity extends Activity {
                         + js.size() + " 个（启用 " + enabledJson + " 个）。点「插件列表」查看完整列表、启用 / 停用与授权；点「JSON 插件」打开调试窗口或加载插件。");
             } else {
                 tvPluginState.setText("API 已关闭：网关组件禁用；内置 / JSON 插件全部不启用。");
+            }
+        }
+        if (tvBetaDir != null) {
+            if (Experimental.masterEnabled(this)) {
+                tvBetaDir.setVisibility(View.VISIBLE);
+                tvBetaDir.setText("BETA 目录（与 data 同级）：GPSHP/BETA/，其中 plugins/ 放 JSON 插件文件。\n"
+                        + "插件目录：" + BetaDir.locationDescription(this)
+                        + "（放入 .json 后在「JSON 插件」里出现，点击即可加载）");
+            } else {
+                tvBetaDir.setVisibility(View.GONE);
             }
         }
     }
@@ -3071,6 +3092,8 @@ public class MainActivity extends Activity {
         for (JsonPlugin.Plugin p : list) {
             if (!p.builtin) users.add(p);
         }
+        // v1.9.7 发现 GPSHP/BETA/plugins/ 里的 .json（不自动加载，点击后才加载）
+        final List<BetaDir.Entry> folder = BetaDir.listJsonPlugins(this);
         final ArrayList<String> items = new ArrayList<>();
         for (JsonPlugin.Plugin p : list) {
             boolean isDebugWindow = JsonPlugin.TYPE_DEBUG.equals(p.type);
@@ -3084,6 +3107,16 @@ public class MainActivity extends Activity {
             items.add((p.builtin ? "内置" : "已加载") + " · " + p.name + " v" + p.version
                     + "（" + act + "）");
         }
+        for (BetaDir.Entry e : folder) {
+            JsonPlugin.Result fr = JsonPlugin.parse(e.content);
+            if (fr.ok()) {
+                items.add("BETA/plugins 发现 · " + e.name + "（" + fr.plugin.name + " v" + fr.plugin.version
+                        + " · " + fr.plugin.type + "）· 点击加载");
+            } else {
+                items.add("BETA/plugins 发现 · " + e.name + "（无效：" + fr.error + "）");
+            }
+        }
+        final int idxPick = list.size() + folder.size();
         items.add("＋ 加载 JSON 插件文件…");
         if (!users.isEmpty()) items.add("移除已加载的 JSON 插件…");
         new AlertDialog.Builder(this)
@@ -3091,9 +3124,11 @@ public class MainActivity extends Activity {
                 .setMessage("声明式 JSON 插件：不加载代码、不申请新权限。\n"
                         + "· type = debug：打开 Activity 可移动调试窗口（内置「调试工具」，显示底层全部采集信息）；\n"
                         + "· type = overlay：从白名单字段里选择并显示为应用内调试浮窗。\n"
-                        + "内置「调试工具」默认已安装；每个插件的启用 / 停用在「插件列表」里单独管理，插件系统关闭时全部不启用。\n"
+                        + "内置「调试工具」默认已安装；启用 / 停用在「插件列表」里管理；插件系统关闭时全部不启用。\n"
                         + "JSON 首部必须是对象（以 { 开头），gpshp_plugin = 1。\n"
-                        + "overlay 可用字段：" + JsonPlugin.fieldListText())
+                        + "overlay 可用字段：" + JsonPlugin.fieldListText() + "\n"
+                        + "BETA 插件目录：" + BetaDir.locationDescription(this)
+                        + "（放入 .json 后重新打开本列表即可点击加载）")
                 .setItems(items.toArray(new String[0]), new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) {
                         if (which < list.size()) {
@@ -3103,12 +3138,70 @@ public class MainActivity extends Activity {
                             } else {
                                 toggleJsonPlugin(p);
                             }
-                        } else if (which == list.size()) {
+                        } else if (which < idxPick) {
+                            handleBetaFolderPlugin(folder.get(which - list.size()));
+                        } else if (which == idxPick) {
                             pickJsonPluginFile();
                         } else {
                             showRemoveJsonPluginDialog(users);
                         }
                     }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    /** v1.9.7 点击 BETA/plugins 发现的 JSON 插件：校验 → 安装 → 弹出已加载确认。 */
+    private void handleBetaFolderPlugin(final BetaDir.Entry e) {
+        if (e == null) return;
+        if (!PluginTrust.isSystemEnabled(this)) {
+            Toast.makeText(this, "插件系统未开启，不能加载 JSON 插件", Toast.LENGTH_LONG).show();
+            return;
+        }
+        JsonPlugin.Result r = JsonPlugin.parse(e.content);
+        if (!r.ok()) {
+            RawLogger.error(this, "JSON_PLUGIN_LOAD_FAILED",
+                    new Exception("BETA/plugins/" + e.name + "：" + r.error));
+            new AlertDialog.Builder(this)
+                    .setTitle("无法加载「" + e.name + "」")
+                    .setMessage("来源：" + e.source + "\n\n" + r.error)
+                    .setPositiveButton("知道了", null)
+                    .show();
+            return;
+        }
+        String saveErr;
+        try {
+            saveErr = JsonPlugin.install(this, r);
+        } catch (Throwable t) {
+            saveErr = t.getMessage() == null ? t.toString() : t.getMessage();
+        }
+        if (saveErr != null) {
+            new AlertDialog.Builder(this)
+                    .setTitle("加载插件失败")
+                    .setMessage(saveErr)
+                    .setPositiveButton("知道了", null)
+                    .show();
+            return;
+        }
+        refreshPluginUi();
+        showLoadedJsonPluginDialog(r.plugin);
+    }
+
+    /** 加载成功后的确认弹窗：显示插件信息，并可立即打开。 */
+    private void showLoadedJsonPluginDialog(final JsonPlugin.Plugin p) {
+        if (p == null) return;
+        final boolean typeDebug = JsonPlugin.TYPE_DEBUG.equals(p.type);
+        new AlertDialog.Builder(this)
+                .setTitle("已加载插件「" + p.name + "」")
+                .setMessage("id：" + p.id + "\n版本：" + p.version + "\n类型：" + p.type
+                        + (typeDebug ? "（Activity 可移动调试窗口，显示底层全部采集信息）"
+                                : "（应用内声明浮窗）")
+                        + "\n标题：" + p.title + "\n"
+                        + (typeDebug ? "" : "字段 " + p.fields.length + " 个 · ")
+                        + "刷新 " + p.refreshMs + " ms\n\n声明式 JSON 插件，不执行任何外部代码。")
+                .setPositiveButton(typeDebug ? "打开调试窗口" : "打开调试浮窗",
+                        new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) { openJsonPlugin(p); }
                 })
                 .setNegativeButton("关闭", null)
                 .show();
@@ -3164,22 +3257,7 @@ public class MainActivity extends Activity {
             return;
         }
         refreshPluginUi();
-        final JsonPlugin.Plugin p = loaded;
-        final boolean typeDebug = JsonPlugin.TYPE_DEBUG.equals(p.type);
-        new AlertDialog.Builder(this)
-                .setTitle("已加载插件「" + p.name + "」")
-                .setMessage("id：" + p.id + "\n版本：" + p.version + "\n类型：" + p.type
-                        + (typeDebug ? "（Activity 可移动调试窗口，显示底层全部采集信息）"
-                                : "（应用内声明浮窗）")
-                        + "\n标题：" + p.title + "\n"
-                        + (typeDebug ? "" : "字段 " + p.fields.length + " 个 · ")
-                        + "刷新 " + p.refreshMs + " ms\n\n声明式 JSON 插件，不执行任何外部代码。")
-                .setPositiveButton(typeDebug ? "打开调试窗口" : "打开调试浮窗",
-                        new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int which) { openJsonPlugin(p); }
-                })
-                .setNegativeButton("关闭", null)
-                .show();
+        showLoadedJsonPluginDialog(loaded);
     }
 
     private void showRemoveJsonPluginDialog(final List<JsonPlugin.Plugin> users) {
@@ -3526,9 +3604,14 @@ public class MainActivity extends Activity {
                                 if (nearbyPanelShowing) refreshPluginUi();
                                 applyExperimentalEntry();
                                 applyTheme();
+                                // v1.9.7 开启总开关时在 GPSHP/data 同级创建 GPSHP/BETA（含 plugins/）；关闭时保留文件不删除
+                                boolean betaOk = false;
+                                if (e) betaOk = BetaDir.ensureCreated(MainActivity.this);
                                 Toast.makeText(MainActivity.this, e
                                         ? "实验性功能（BETA）已开启：主界面出现「实验性功能」按钮"
-                                        : "实验性功能（BETA）已关闭（入口已隐藏）", Toast.LENGTH_LONG).show();
+                                                + (betaOk ? "；已准备 GPSHP/BETA/plugins 目录" : "；未能创建 BETA 目录（请检查存储权限）")
+                                        : "实验性功能（BETA）已关闭（入口已隐藏；GPSHP/BETA 目录保留未删）",
+                                        Toast.LENGTH_LONG).show();
                                 break;
                             }
                             default: break;

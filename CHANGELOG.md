@@ -1,5 +1,18 @@
 # 版本记录
 
+## v1.9.7
+
+- **实验性功能外置目录 `GPSHP/BETA/`**（与 `GPSHP/data` 同级，仅实验性功能总开关开启时创建）：
+  - `GPSHP/BETA/README.txt` 目录说明；`GPSHP/BETA/plugins/` 为 JSON 插件目录（`README.txt` + `example_overlay.json` 示例，首次创建目录时写入，已存在不覆盖）。
+  - 关闭总开关 / 移除已加载插件**不删除** BETA 目录与用户文件。
+  - 与轨迹数据一致走三条通道：直接存储 `/sdcard/GPSHP/BETA/...`、已授权 SAF 目录逐级创建、Android 11+ 无权限时写 `Download/GPSHP/BETA/...`（媒体存储）；未新增权限。
+  - 实验性功能面板新增「BETA 目录」提示行（显示实际插件目录路径）；打开总开关时 Toast 提示已准备 / 未能创建目录。
+- **`BETA/plugins/` 下的 JSON 插件可被发现并加载**：「JSON 插件」列表在已加载插件下方显示「BETA/plugins 发现 · 文件名（名称 v版本 · 类型）· 点击加载」；无效文件显示具体原因；点击有效项经 `JsonPlugin.parse` 校验并 `install` 后弹出已加载确认框；不自动加载、不移动 / 不删除文件；最多列 20 个，单个 ≤64 KB。
+- **新增 `BetaDir.java`**（说明文本 / 示例 JSON / 文件名校验；`ensureCreated`、`listJsonPlugins`、`locationDescription` 与三通道读写）。
+- 修改 `MainActivity.java`：总开关与面板创建目录、BETA 目录提示行、JSON 插件发现与加载、抽取 `showLoadedJsonPluginDialog`。
+- **测试**：新增 `TestV197`（58 项：常量、说明文本、示例插件解析、文件名校验边界、三通道 / 无删除 / 门禁 / 不覆盖 / 大小上限静态检查、界面接线、Manifest 版本）；`TestV196（31）/ V195（107）/ V194（106）/ V193（65）/ V192（26）/ V191（97）/ V190（85）/ V183（31）/ V182（55）` 全部通过。
+- 体积：APK 226,245 字节（约 221 KB），versionCode 33 / 1.9.7，30 个 Java 文件，无第三方库，原调试签名不变；清单未新增权限。
+
 ## v1.9.6
 
 - **「授权插件」改为完整「插件列表」**：原先在没有安装第三方插件 App 时只会弹出一段说明，无法查看或启用任何插件；现在点「插件列表（N）」弹出自定义滚动列表，分两段：

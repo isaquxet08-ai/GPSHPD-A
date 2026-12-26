@@ -244,6 +244,7 @@ JSON 插件不是 App、不执行任何代码，只声明要打开的调试界�
 ### 6.4 加载、存储与移除
 
 - 入口：实验性功能 → 插件系统 →「JSON 插件」→「＋ 加载 JSON 插件文件…」，通过系统文件选择器选择 `.json`。
+- v1.9.7 起还支持外置目录：总开关开启时创建 `GPSHP/BETA/plugins/`（与 `GPSHP/data` 同级；无直写权限时为 `Download/GPSHP/BETA/plugins/`），把 `.json` 放进去后，「JSON 插件」列表会出现「BETA/plugins 发现 · 文件名」项，点击即可加载（同样经过 `JsonPlugin.parse` 校验与 8 个上限，不会自动加载，也不移动 / 删除文件）。
 - 插件系统关闭时：不能加载、不能打开；已安装列表仍显示但所有插件处于未启用状态。
 - 用户加载的插件保存在独立偏好文件 `gpshp_json_plugins`（键 `plugin_<id>` = 原始 JSON），**不随备份导出**，最多额外 8 个；可在「移除已加载的 JSON 插件…」中逐个移除。
 - 不注入代码、不解析脚本、不访问文件 / 网络；`debug` 窗口只显示宿主采集的数据，`overlay` 的 `fields` 仅决定显示哪些宿主字段。
@@ -260,8 +261,20 @@ JSON 插件不是 App、不执行任何代码，只声明要打开的调试界�
 2. **第三方插件 App · 受控网关**：列出所有已安装且声明 `action = com.gpshp.tracker.action.PLUGIN` 的 App（应用名、包名、签名证书 SHA-256 前 16 位、授权状态与能力）。点击某一行进入能力勾选 / 授权 / 撤销弹窗；未发现时显示空状态与接入说明，点「刷新」重新扫描。
    - 「撤销全部授权」只清除第三方 App 授权记录（`gpshp_plugins`），不影响 JSON 插件。
 
-### 6.6 变更记录
+### 6.6 实验性功能外置目录 GPSHP/BETA（v1.9.7 起）
+
+- 实验性功能总开关开启时，在 `GPSHP/data` 的同级创建 `GPSHP/BETA/`，按实验性功能分子目录；目前只有 `plugins/`：
+  - `GPSHP/BETA/README.txt`、`GPSHP/BETA/plugins/README.txt`：目录与用法说明；
+  - `GPSHP/BETA/plugins/example_overlay.json`：可加载的 overlay 示例插件（首次创建目录时写入，已存在不覆盖）。
+- 存储通道与轨迹数据一致（不新增权限）：直接存储 `/sdcard/GPSHP/BETA/...`；已授权 SAF 目录时逐级创建 `BETA` / `plugins`；Android 11+ 无上述权限时写入 `Download/GPSHP/BETA/...`（媒体存储）。
+- 关闭实验性功能总开关或移除已加载插件时，不会删除 `GPSHP/BETA/` 与用户放入的文件。
+- 「JSON 插件」列表只列出 `BETA/plugins/` 下文件名以 `.json` 结尾、不带路径、1 B–64 KB 的文件（最多 20 个），点击后才加载，不自动加载、不执行。
+- 说明：`BetaDir` 只写文本说明与示例 JSON，不写代码 / 可执行文件。
+
+### 6.7 变更记录
+
 
 - **v1.9.4**：新增 JSON 声明式插件（`type = overlay`）与内置「调试工具」；默认安装、插件系统关闭即停用。
 - **v1.9.5**：内置「调试工具」升级为 `type = debug` 的 **Activity 可移动调试窗口**，显示底层全部采集信息（GNSS / 记录 / 全部传感器原始值 / 系统权限 / 插件 / 原样日志）；`overlay` 仍保留为可选声明浮窗类型；新增 `DebugReport` 与 `DebugToolActivity`。
 - **v1.9.6**：「授权插件」改为完整「插件列表」：内置 / JSON 插件逐项启用 / 停用（`enabled_<id>`），第三方插件 App 同屏列出并可逐个授权；空状态给出接入说明与「刷新」。停用的 JSON 插件无法打开，已打开的调试窗口 / 声明浮窗自动关闭。
+- **v1.9.7**：新增实验性功能外置目录 `GPSHP/BETA/`（与 `data` 同级），内含 `plugins/` 插件目录、说明文件与示例 overlay 插件；「JSON 插件」列表会列出 `BETA/plugins/` 下的 `.json` 并支持点击加载；关闭总开关不删除目录与文件。
