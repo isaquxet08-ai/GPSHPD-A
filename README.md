@@ -1,0 +1,169 @@
+# GPSHP Tracker
+
+> 约 100 KB 的 Android 原生轨迹记录器：免费 GNSS 定位、红线实时绘线、免费街道 / 卫星双底图、全传感器融合、原样日志、GPX / KML / CSV 与活动图导出。无第三方库、无广告、无联网上传。
+
+[![Platform](https://img.shields.io/badge/Android-7.0%20(API%2024)%20%E2%80%93%2016%20(API%2036)-3DDC84?logo=android&logoColor=white)](#)
+[![Language](https://img.shields.io/badge/Language-Java%208-orange)](#)
+[![Dependencies](https://img.shields.io/badge/Dependencies-none-blue)](#)
+[![APK](https://img.shields.io/badge/APK-~100%20KB-lightgrey)](#)
+[![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
+
+## 特性
+
+- **多星座 GNSS**：使用系统 `LocationManager` / `GnssStatus`，支持 GPS、北斗、GLONASS、Galileo；实时显示参与定位的 GPS / 北斗卫星数，无网络也能记录（数据直接落盘）。
+- **红线轨迹**：白色描边 + 红色主线，起点绿点、终点红点、当前位置蓝色方位箭头；可切换按速度着色。
+- **免费双底图，无需 API Key**：OpenStreetMap 街道底图 ⇄ Esri World Imagery 卫星影像；无网络或瓦片未就绪时自动用父 / 子级瓦片垫底，最后回退为离线经纬网格。
+- **定位后自动补瓦片**：地图视野外扩一圈的缺失瓦片自动下载（默认开，可关）；缩放时用已缓存的父级放大 / 子级拼合兜底，不闪白；磁盘缓存上限 80 MB，自动按时间淘汰。
+- **全传感器接入**：气压计、加速度、陀螺仪、磁力计、光线、接近、温度、湿度、计步、重力、线性加速度、旋转矢量等全部枚举注册；有硬件就用硬件，没有就自动回退到基本算法，并在 `.data` 与界面标注来源。
+- **静止防漂移（ZUPT）**：室内 / 弱信号下卫星几何差时位置会缓慢游走；当线性加速度判定静止 + GNSS 速度低 + 计步未增加持续 0.8 秒，冻结轨迹，真正走动立即恢复。
+- **海拔防突跳**：垂直 / 水平精度差或星数不足时只更新水平位置；海拔单次变化超过 25 m 视为异常，连续 15 次稳定才重新锚定。
+- **罗盘防抖**：优先旋转矢量，依次回退地磁旋转矢量、方向、重力+地磁、定位方向；圆周中值 + 自适应低通 + 死区 + 磁干扰屏蔽，原始读数仍原样记日志。
+- **原样日志**：`Location.toString()`、NMEA、卫星状态、传感器原始读数、崩溃堆栈一字不改写入按天日志，方便排查问题。
+- **数据格式 `.data`**：UTF-8 纯文本，一次记录 = 一个文件，同一会话固定覆盖同一个文件；保存时机只有停止记录、切后台 / 锁屏、手动保存。
+- **轨迹导出**：GPX 1.1 / KML / CSV，写入 `GPSHP/exports/`。
+- **活动图 PNG**：1080×1560 带底图、红线、距离 / 用时 / 配速、海拔 / 爬升 / 步数、账户与坐标轴；导出前自动补齐视野内缺失瓦片，输出到 `CAMM PhotoAddress` 文件夹。
+- **记录体验**：暂停 / 继续、低功耗息屏降频、轨迹回放、速度着色、按天自动分段（默认关）、崩溃 / 被杀后恢复未保存轨迹（`recovery.data`）。
+- **极简体积**：12 个 Java 文件 + 极少量资源，无 AndroidX、无地图 SDK、无网络 / 图片框架，APK 约 100 KB。
+
+## 支持范围
+
+| 项目 | 说明 |
+| --- | --- |
+| 最低系统 | Android 7.0（API 24） |
+| 目标系统 | Android 16（API 36） |
+| 包名 | `com.gpshp.tracker` |
+| 语言 | Java 8（纯手写构建，无 Gradle） |
+| 依赖 | 仅 Android 系统 API，无第三方库 |
+
+## 构建
+
+需要：JDK（含 `javac`、`keytool`）、Android SDK `platforms/android-36` 与 `build-tools/36.0.0`。
+
+```bash
+export ANDROID_HOME=/path/to/android-sdk
+./build.sh
+# 输出：build/GPSHP_Tracker_v1.6.4.apk
+```
+
+- 首次运行会自动在 `keystore/gpshp-release.jks` 生成本地签名密钥，密码写入 `keystore/gpshp-release.jks.pass`；两者都在 `.gitignore` 中，**不会入库**。请自行备份，丢失后无法覆盖升级同一包名的已安装版本。
+- 也可以用环境变量指定自己的密钥：`GPSHP_KEYSTORE`、`GPSHP_KEY_ALIAS`、`GPSHP_KEYSTORE_PASS`。
+- 应用不依赖 Gradle；若想用 Android Studio 打开，可自行添加 Gradle 配置，源码与资源结构保持标准（`src/`、`res/`、`AndroidManifest.xml`）。
+
+## 安装与权限
+
+安装 APK 后，首次使用请授予「精确位置」（建议同时允许后台定位以便持续记录）。其余权限都在需要时由应用内按钮引导：
+
+| 权限 | 用途 |
+| --- | --- |
+| `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` | GNSS 与网络定位 |
+| `ACCESS_BACKGROUND_LOCATION` | 切后台 / 锁屏后继续记录 |
+| `FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_LOCATION` | 前台定位服务 |
+| `WAKE_LOCK` | 息屏期间保持定位 |
+| `WRITE_EXTERNAL_STORAGE`、`MANAGE_EXTERNAL_STORAGE`（Android 11+ 引导） | 写入公共存储 `GPSHP/data`、`GPSHP/logs`、`GPSHP/tiles` |
+| `ACTIVITY_RECOGNITION`（Android 10+） | 计步传感器 `STEP_COUNTER` / `STEP_DETECTOR` |
+| `BODY_SENSORS`（Android 14+） | 心率等体感传感器（可选） |
+| `POST_NOTIFICATIONS`（Android 13+） | 前台服务通知 |
+| `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`（引导，可拒绝） | 降低后台被系统杀掉的概率 |
+
+Android 11+ 公共存储授权方式（应用内「存储授权」）：推荐开启「允许管理所有文件」；也可用文件夹选择器授权 `GPSHP` 目录（SAF）；兜底写入 `Download/GPSHP/data/`。
+
+## 文件位置
+
+| 内容 | 路径 |
+| --- | --- |
+| 轨迹数据 `.data` | `/storage/emulated/0/GPSHP/data/` |
+| 原样日志 / 崩溃日志 | `/storage/emulated/0/GPSHP/logs/`（默认保留 7 天，可调 3/7/14/30 天） |
+| 瓦片缓存 | `/storage/emulated/0/GPSHP/tiles/`（街道）、`tiles/sat/`（卫星），上限 80 MB |
+| 轨迹导出 | `/storage/emulated/0/GPSHP/exports/` |
+| 活动图 PNG | `/storage/emulated/0/CAMM PhotoAddress/`（Android 11+ 无直接权限时为 `Pictures/CAMM PhotoAddress/`） |
+
+## `.data` 文件格式（v1.1，向后兼容 v1.0）
+
+UTF-8 文本，坐标为 WGS-84：
+
+```text
+HEADER|GPSHP|1.1|保存时间
+ACCOUNT|账户名|账户ID
+SESSION|会话ID|开始时间|最后保存时间|ACTIVE|STOPPED
+NAV|GPS|BEIDOU|GLONASS|GALILEO|NETWORK
+ALT|SOURCE=BAROMETER|GNSS|P0_HPA=1013.25
+POINT|时间戳ms|纬度|经度|海拔m|精度m|速度m/s|provider|星座|GPS星数|北斗星数|气压hPa|高度来源
+SENSOR|时间戳ms|类型=原始值@传感器名;...
+FOOTER|POINTS=n|DISTANCE_M=x|DURATION_S=y|ELEV_GAIN_M=x|ELEV_LOSS_M=x|MAX_ALT_M=x|MIN_ALT_M=x|STEPS=n|STEP_SOURCE=...|START=t|END=t
+```
+
+保存策略：一次记录只对应一个 `.data` 文件；同一会话始终覆盖同一个文件；只在「停止记录」、切后台 / 锁屏 / 按 Home 或手动保存时写盘，不会每画一个点就写一次。加载历史后点「继续当天记录」，新点追加到同一条记录。
+
+## 传感器优先 / 无硬件回退
+
+| 用途 | 优先使用的传感器 | 无硬件 / 无权限时的回退 |
+| --- | --- | --- |
+| 蓝色方位箭头 | 旋转矢量 > 地磁旋转矢量 > ORIENTATION > 重力+地磁 | `Location.getBearing()` 运动方向 |
+| 海拔 / 爬升 | 气压计（标准大气压公式 + GPS 校准 p0） | GNSS 海拔 + 精度门限 + 突跳保护 |
+| 静止 / 漂移抑制 | 线性加速度 > 加速度模长波动 | GNSS 速度与位移阈值基本算法 |
+| 步数 | `STEP_COUNTER` > `STEP_DETECTOR` | 总距离 ÷ 0.7 m 步幅估算（标注 `ESTIMATED`） |
+| 光照 / 接近 / 温湿度 | 对应环境传感器 | 不显示，不影响轨迹与定位 |
+
+所有原始读数一字不改写入 `RAW_SENSOR` 日志；回退与来源在 `.data` 的 `SENSOR`、`FOOTER` 与界面中标注。
+
+## 原样日志
+
+- 文件：`GPSHP/logs/GPSHP_RAW_yyyyMMdd.log` 与 `GPSHP_CRASH_yyyyMMdd.log`，按天追加。
+- 原则：只记录、不加工、不清洗、不转换坐标系。
+- 主要记录：`RAW_LOCATION_IN`（原始 `Location.toString()` 全文）、`RAW_NMEA`、`RAW_GNSS`、`RAW_LOCATION_ACCEPTED` / `RAW_LOCATION_DROPPED`、`RAW_SENSOR_LIST`、`RAW_SENSOR`、`EVENT` / `ERROR` 以及未捕获异常堆栈。
+- 应用内「原样日志」可查看与分享；「定位诊断」显示权限、定位开关、卫星数、实际存储路径。
+
+> 日志可能包含精确坐标与设备信息，分享前请自行评估。
+
+## 底图来源与使用限制
+
+应用本身不包含任何地图数据，仅在显示地图或导出活动图时向以下**第三方免费服务**请求瓦片，二者均无需 API Key，但**不随本项目分发**，使用时必须遵守各自的条款：
+
+- **OpenStreetMap**：瓦片地址 `https://tile.openstreetmap.org/{z}/{x}/{y}.png`，数据 © OpenStreetMap contributors（ODbL）。请遵守 [OSM 瓦片使用政策](https://operations.osmfoundation.org/policies/tiles/)：保留署名、禁止大批量抓取；高流量场景请自建瓦片服务或使用商业服务商。
+- **Esri World Imagery**：瓦片地址 `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}`，影像 © Esri, Maxar, Earthstar Geographics 等。免费服务适用于个人 / 非商业的轻量底图展示，请保留署名；商用或大规模使用请向 Esri 获取授权。超出影像覆盖的级别（部分区域 Z19）会返回「Map data not yet available」占位图，应用会自动识别并改用上一级父瓦片。
+
+应用内置瓦片缓存上限 80 MB，自动预取只下载当前视野外扩一圈缺失的瓦片并跳过已知无影像的块，避免对公共瓦片服务造成压力。如需更换底图源，修改 `TileMapView.java` 中的 `TILE_HOSTS` / `SAT_HOSTS` 即可。
+
+## 隐私说明
+
+- 所有轨迹、日志、缓存只保存在本机存储，应用没有任何统计、上报或云端同步代码。
+- 唯一的网络请求是向上述底图服务获取瓦片；不携带账号、设备标识或轨迹信息（仅带固定 `User-Agent: GPSHP-Tracker/1.0`）。
+- 账户名与账户 ID 完全由用户自行填写，仅写入 `.data` 文件。
+
+## 源码结构
+
+```text
+AndroidManifest.xml
+res/                                 图标与少量字符串 / 颜色 / 样式
+src/com/gpshp/tracker/
+  MainActivity.java                  主界面、权限引导、历史记录、设置、导出入口
+  TrackService.java                  前台定位服务、过滤 / 平滑 / ZUPT、暂停、恢复快照、自动保存
+  SensorHub.java                     全传感器注册、罗盘 / 计步 / 静止 / 海拔融合与回退
+  TileMapView.java                   地图渲染、瓦片缓存与父 / 子级兜底、自动预取、轨迹回放、活动图导出
+  ExportPlan.java                    活动图视野与缩放级别的纯计算（补图与绘制共用）
+  GpshpData.java                     .data 编解码与统计算法
+  TrackPoint.java                    轨迹点模型与距离计算
+  TrackStore.java                    轨迹目录 / 历史记录 / 保存与读取
+  StorageBackends.java               直接存储 / SAF / MediaStore 后端兼容
+  RawLogger.java                     原样日志与崩溃堆栈
+  TrackExporter.java                 GPX / KML / CSV 导出
+  PhotoStore.java                    活动图 PNG 保存到 CAMM PhotoAddress
+build.sh                             手工构建脚本（aapt2 → javac → d8 → zipalign → apksigner）
+CHANGELOG.md                         版本记录
+```
+
+## 版本记录
+
+当前版本 **v1.6.4**。完整历史见 [CHANGELOG.md](CHANGELOG.md)，主要包括：原样日志、保存策略重构、Android 7–16 存储与崩溃兼容、全传感器融合、双底图、缩放兜底与自动补瓦片、活动图导出补图、静止防漂移与海拔保护。
+
+## 已知限制
+
+- 室内、地下、金属遮挡等弱信号环境下，GNSS 仍可能出现漂移或定位失败；ZUPT 只能抑制「人没动却画线」，无法让卫星在室内定位。
+- 蓝色箭头指向磁北，与真北存在磁偏角；受磁干扰时可在室外手持画 8 字校准。
+- Esri 影像对部分区域 / 缩放级别没有覆盖，此时显示上一级放大影像或经纬网格。
+- 免费瓦片服务可能限流或不可达，此时仅显示已缓存瓦片或经纬网格，红线记录不受影响。
+- Android 厂商的后台限制差异很大；如需长时间息屏记录，请同时允许后台定位并关闭电池优化。
+
+## 许可
+
+[MIT](LICENSE)。可自由使用、修改、分发；第三方地图瓦片服务受其各自条款约束，不在本许可证覆盖范围内。

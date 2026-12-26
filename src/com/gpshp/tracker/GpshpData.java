@@ -1,0 +1,267 @@
+package com.gpshp.tracker;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.StringReader;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * GPSHP 自定义 .data 文件格式（UTF-8 文本，v1.0）
+ *
+ * HEADER|GPSHP|1.0|保存时间
+ * ACCOUNT|账户名|账户ID
+ * SESSION|会话ID|开始时间|最后保存时间|ACTIVE|STOPPED
+ * NAV|GPS|BEIDOU|GLONASS|GALILEO|NETWORK
+ * ALT|SOURCE=BAROMETER|GNSS|P0_HPA=1013.25
+ * POINT|时间戳ms|纬度|经度|海拔m|精度m|速度m/s|provider|星座|GPS星数|北斗星数|气压hPa|高度来源
+ * ...
+ * FOOTER|POINTS=n|DISTANCE_M=x|DURATION_S=y|START=t|END=t|ELEV_GAIN_M=x|ELEV_LOSS_M=x|MAX_ALT_M=x|MIN_ALT_M=x
+ * v1.1 向后兼容：旧版 11 字段 POINT 行照常解析；新增字段缺省为 0 / GNSS。
+ */
+public class GpshpData {
+    public static final String FORMAT_VERSION = "1.1";
+    public static final String COORD_SYSTEM = "WGS-84";
+
+    public String accountName = "GPSHP 用户";
+    public String accountId = "";
+    public String sessionId = "";
+    public String startTime = "";
+    public String lastSaveTime = "";
+    public String status = "ACTIVE";
+    public String navSystems = "GPS|BEIDOU";
+    public String altSource = "GNSS";
+    public double p0Hpa = 1013.25;
+    public int steps = 0;
+    public String stepSource = "SENSOR";
+    public final List<TrackPoint> points = new ArrayList<>();
+    /** 全传感器原始读数汇总行（每 2 秒一条），与 .data 同文件保存。 */
+    public final List<String> sensorRecords = new ArrayList<>();
+
+    public static String nowString() {
+        return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(new Date());
+    }
+
+    public static String todayString() {
+        return new SimpleDateFormat("yyyyMMdd", Locale.CHINA).format(new Date());
+    }
+
+    /** 默认文件名按保存时间命名，包含年份。 */
+    public static String defaultFileName(long timeMillis) {
+        return "GPSHP_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.CHINA)
+                .format(new Date(timeMillis)) + ".data";
+    }
+
+    public static String fileNameOf(String content) {
+        GpshpData d = parse(content);
+        if (!d.lastSaveTime.isEmpty()) {
+            try {
+                Date dt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).parse(d.lastSaveTime);
+                if (dt != null) return defaultFileName(dt.getTime());
+            } catch (Exception ignored) { }
+        }
+        return defaultFileName(System.currentTimeMillis());
+    }
+
+    public double totalDistanceMeters() {
+        double sum = 0;
+        for (int i = 1; i < points.size(); i++) {
+            double d = TrackPoint.distanceMeters(points.get(i - 1), points.get(i));
+            if (d < 200) sum += d; // 过滤漂移跳点
+        }
+        return sum;
+    }
+
+    public long durationSeconds() {
+        if (points.size() < 2) return 0;
+        long diff = points.get(points.size() - 1).time - points.get(0).time;
+        return diff > 0 ? diff / 1000 : 0;
+    }
+
+    /** 累计爬升（米）：2m 阈值去噪、>100m 单点突变视为异常不累计。 */
+    public double altitudeGainMeters() { return altitudeDelta(true); }
+
+    /** 累计下降（米）。 */
+    public double altitudeLossMeters() { return altitudeDelta(false); }
+
+    private double altitudeDelta(boolean gain) {
+        double sum = 0;
+        double prev = Double.NaN;
+        for (TrackPoint p : points) {
+            if (p == null || !Double.isFinite(p.alt)) continue;
+            if (!Double.isNaN(prev)) {
+                double d = p.alt - prev;
+                if (Math.abs(d) > 2.0 && Math.abs(d) < 100.0) {
+                    if (gain && d > 0) sum += d;
+                    if (!gain && d < 0) sum -= d;
+                }
+            }
+            prev = p.alt;
+        }
+        return sum;
+    }
+
+    public double maxAltitude() {
+        double m = Double.NaN;
+        for (TrackPoint p : points) {
+            if (p != null && Double.isFinite(p.alt) && Math.abs(p.alt) < 10000) {
+                m = Double.isNaN(m) ? p.alt : Math.max(m, p.alt);
+            }
+        }
+        return Double.isNaN(m) ? 0 : m;
+    }
+
+    public double minAltitude() {
+        double m = Double.NaN;
+        for (TrackPoint p : points) {
+            if (p != null && Double.isFinite(p.alt) && Math.abs(p.alt) < 10000) {
+                m = Double.isNaN(m) ? p.alt : Math.min(m, p.alt);
+            }
+        }
+        return Double.isNaN(m) ? 0 : m;
+    }
+
+    public boolean hasAltitudeData() {
+        for (TrackPoint p : points) {
+            if (p != null && Double.isFinite(p.alt) && Math.abs(p.alt) < 10000) return true;
+        }
+        return false;
+    }
+
+    public StringBuilder toBuilder() {
+        String saveTime = lastSaveTime.isEmpty() ? nowString() : lastSaveTime;
+        StringBuilder sb = new StringBuilder();
+        sb.append("# GPSHP DATA FORMAT v").append(FORMAT_VERSION).append('\n');
+        sb.append("HEADER|GPSHP|").append(FORMAT_VERSION).append('|').append(saveTime).append('\n');
+        sb.append("ACCOUNT|").append(esc(accountName)).append('|').append(esc(accountId)).append('\n');
+        sb.append("SESSION|").append(esc(sessionId)).append('|').append(startTime)
+                .append('|').append(saveTime).append('|').append(status).append('\n');
+        sb.append("NAV|").append(navSystems).append('\n');
+        sb.append("ALT|SOURCE=").append(altSource)
+                .append("|P0_HPA=").append(String.format(Locale.US, "%.2f", p0Hpa)).append('\n');
+        for (TrackPoint p : points) {
+            sb.append("POINT|").append(p.time)
+                    .append('|').append(String.format(Locale.US, "%.7f", p.lat))
+                    .append('|').append(String.format(Locale.US, "%.7f", p.lon))
+                    .append('|').append(String.format(Locale.US, "%.1f", p.alt))
+                    .append('|').append(String.format(Locale.US, "%.1f", p.accuracy))
+                    .append('|').append(String.format(Locale.US, "%.2f", p.speed))
+                    .append('|').append(esc(p.provider))
+                    .append('|').append(esc(p.constellation))
+                    .append('|').append(p.gpsSats)
+                    .append('|').append(p.beidouSats)
+                    .append('|').append(String.format(Locale.US, "%.2f", p.pressureHpa))
+                    .append('|').append(esc(p.altSource)).append('\n');
+        }
+        for (String s : sensorRecords) sb.append(s).append('\n');
+        sb.append("FOOTER|POINTS=").append(points.size())
+                .append("|DISTANCE_M=").append(String.format(Locale.US, "%.1f", totalDistanceMeters()))
+                .append("|DURATION_S=").append(durationSeconds())
+                .append("|ELEV_GAIN_M=").append(String.format(Locale.US, "%.1f", altitudeGainMeters()))
+                .append("|ELEV_LOSS_M=").append(String.format(Locale.US, "%.1f", altitudeLossMeters()))
+                .append("|MAX_ALT_M=").append(String.format(Locale.US, "%.1f", maxAltitude()))
+                .append("|MIN_ALT_M=").append(String.format(Locale.US, "%.1f", minAltitude()))
+                .append("|STEPS=").append(steps)
+                .append("|STEP_SOURCE=").append(stepSource)
+                .append("|START=").append(startTime)
+                .append("|END=").append(saveTime).append('\n');
+        return sb;
+    }
+
+    public String serialize() {
+        return toBuilder().toString();
+    }
+
+    public static GpshpData parse(String content) {
+        GpshpData data = new GpshpData();
+        if (content == null || content.length() == 0) return data;
+        BufferedReader br = new BufferedReader(new StringReader(content));
+        String line;
+        try {
+            while ((line = br.readLine()) != null) {
+                line = line.trim();
+                if (line.length() == 0 || line.startsWith("#")) continue;
+                String[] f = line.split("\\|", -1);
+                switch (f[0]) {
+                    case "HEADER":
+                        if (f.length > 3) data.lastSaveTime = f[3];
+                        break;
+                    case "ACCOUNT":
+                        if (f.length > 1) data.accountName = unesc(f[1]);
+                        if (f.length > 2) data.accountId = unesc(f[2]);
+                        break;
+                    case "SESSION":
+                        if (f.length > 1) data.sessionId = unesc(f[1]);
+                        if (f.length > 2) data.startTime = f[2];
+                        if (f.length > 3) data.lastSaveTime = f[3];
+                        if (f.length > 4) data.status = f[4];
+                        break;
+                    case "NAV":
+                        if (f.length > 1) data.navSystems = f[1];
+                        break;
+                    case "ALT":
+                        for (int i = 1; i < f.length; i++) {
+                            if (f[i].startsWith("SOURCE=")) data.altSource = f[i].substring(7);
+                            else if (f[i].startsWith("P0_HPA=")) {
+                                try { data.p0Hpa = Double.parseDouble(f[i].substring(7)); }
+                                catch (NumberFormatException ignored) { }
+                            }
+                        }
+                        break;
+                    case "POINT":
+                        if (f.length >= 5) {
+                            try {
+                                TrackPoint p = new TrackPoint();
+                                p.time = Long.parseLong(f[1]);
+                                p.lat = Double.parseDouble(f[2]);
+                                p.lon = Double.parseDouble(f[3]);
+                                p.alt = f.length > 4 ? Double.parseDouble(f[4]) : 0;
+                                p.accuracy = f.length > 5 ? Float.parseFloat(f[5]) : 0;
+                                p.speed = f.length > 6 ? Float.parseFloat(f[6]) : 0;
+                                p.provider = f.length > 7 ? unesc(f[7]) : "gps";
+                                p.constellation = f.length > 8 ? unesc(f[8]) : "UNKNOWN";
+                                p.gpsSats = f.length > 9 ? parseInt(f[9]) : 0;
+                                p.beidouSats = f.length > 10 ? parseInt(f[10]) : 0;
+                                if (f.length > 11) {
+                                    try { p.pressureHpa = Double.parseDouble(f[11]); }
+                                    catch (NumberFormatException ignored) { }
+                                }
+                                if (f.length > 12 && f[12].length() > 0) p.altSource = unesc(f[12]);
+                                else p.altSource = data.altSource;
+                                data.points.add(p);
+                            } catch (NumberFormatException ignored) { }
+                        }
+                        break;
+                    case "SENSOR":
+                        data.sensorRecords.add(line);
+                        break;
+                    case "FOOTER":
+                        for (int i = 1; i < f.length; i++) {
+                            if (f[i].startsWith("STEPS=")) data.steps = parseInt(f[i].substring(6));
+                            else if (f[i].startsWith("STEP_SOURCE=")) data.stepSource = f[i].substring(12);
+                        }
+                        break;
+                    default:
+                        break;
+                }
+            }
+        } catch (IOException ignored) { }
+        return data;
+    }
+
+    private static int parseInt(String s) {
+        try { return Integer.parseInt(s); } catch (Exception e) { return 0; }
+    }
+
+    private static String esc(String s) {
+        if (s == null) return "";
+        return s.replace("|", "/").replace("\n", " ").replace("\r", " ");
+    }
+
+    private static String unesc(String s) {
+        return s == null ? "" : s.trim();
+    }
+}

@@ -1,0 +1,28 @@
+# 构建产物
+build/
+*.apk
+*.aab
+*.idsig
+*.dex
+*.class
+
+# 签名密钥（绝不入库）
+keystore/
+*.jks
+*.keystore
+*.p12
+*.pass
+
+# 本机配置 / IDE
+local.properties
+.gradle/
+.idea/
+*.iml
+.DS_Store
+
+# 运行数据、缓存与日志
+*.data
+*.log
+tiles/
+exports/
+logs/

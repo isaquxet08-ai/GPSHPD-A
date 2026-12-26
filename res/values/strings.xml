@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GPSHP 轨迹记录</string>
+    <string name="service_title">GPSHP 正在记录轨迹</string>
+    <string name="service_text">GPS / 北斗免费定位中 · 红线轨迹实时绘制</string>
+    <string name="channel_name">GPSHP 定位服务</string>
+</resources>

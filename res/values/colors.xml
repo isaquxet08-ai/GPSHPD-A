@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="gpshp_red">#E53935</color>
+    <color name="gpshp_red_dark">#B71C1C</color>
+    <color name="gpshp_white">#FFFFFF</color>
+    <color name="gpshp_bg">#F5F5F5</color>
+    <color name="gpshp_text">#212121</color>
+    <color name="gpshp_muted">#616161</color>
+</resources>
