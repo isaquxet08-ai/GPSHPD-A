@@ -73,6 +73,8 @@ public final class JsonPlugin {
     /** 用户加载的插件存储位置：独立偏好文件，不随备份导出。 */
     public static final String PREF_NAME = "gpshp_json_plugins";
     public static final String KEY_PREFIX = "plugin_";
+    /** v1.9.6 单个 JSON 插件的启用状态（默认启用；停用后不出现在可打开列表、已打开的窗口自行结束）。 */
+    public static final String ENABLED_PREFIX = "enabled_";
 
     /** 白名单调试字段（顺序即界面提示顺序）。 */
     public static final String[] FIELD_KEYS = {
@@ -455,6 +457,43 @@ public final class JsonPlugin {
         return out;
     }
 
+    /** 纯逻辑：启用状态文案（可单测）。 */
+    public static String enabledLabel(boolean enabled) {
+        return enabled ? "已启用" : "已停用";
+    }
+
+    /** 用户偏好里的启用状态（不含插件系统总开关），默认启用。 */
+    public static boolean isEnabledPref(Context ctx, String id) {
+        if (ctx == null || id == null || id.isEmpty()) return false;
+        return prefs(ctx).getBoolean(ENABLED_PREFIX + id, true);
+    }
+
+    /** 插件是否仍然装在本机（内置调试工具固定视为已安装；用户插件看偏好里是否还有记录）。 */
+    public static boolean isInstalled(Context ctx, String id) {
+        if (ctx == null || id == null || id.isEmpty()) return false;
+        if (BUILTIN_ID.equals(id)) return true;
+        if (!isValidId(id)) return false;
+        return prefs(ctx).contains(KEY_PREFIX + id);
+    }
+
+    /** 插件当前是否可用：插件系统开启、插件仍已安装 且 未被停用。 */
+    public static boolean isEnabled(Context ctx, String id) {
+        if (ctx == null || id == null || id.isEmpty()) return false;
+        if (!PluginTrust.isSystemEnabled(ctx)) return false;
+        if (!isInstalled(ctx, id)) return false;
+        return isEnabledPref(ctx, id);
+    }
+
+    /** 启用 / 停用单个 JSON 插件（插件系统关闭时不可更改）。返回是否写入成功。 */
+    public static boolean setEnabled(Context ctx, String id, boolean on) {
+        if (ctx == null || id == null || id.isEmpty()) return false;
+        if (!PluginTrust.isSystemEnabled(ctx)) return false;
+        if (!isValidId(id)) return false;
+        boolean ok = prefs(ctx).edit().putBoolean(ENABLED_PREFIX + id, on).commit();
+        if (ok) RawLogger.write(ctx, "EVENT", "JSON_PLUGIN_ENABLED|id=" + id + "|on=" + on);
+        return ok;
+    }
+
     public static int installedCount(Context ctx) {
         int n = builtin(ctx) != null ? 1 : 0;
         return n + userPlugins(ctx).size();
@@ -485,7 +524,8 @@ public final class JsonPlugin {
     /** 移除用户加载的 JSON 插件；内置插件不可移除。 */
     public static boolean remove(Context ctx, String id) {
         if (ctx == null || id == null || BUILTIN_ID.equals(id)) return false;
-        boolean ok = prefs(ctx).edit().remove(KEY_PREFIX + id).commit();
+        boolean ok = prefs(ctx).edit().remove(KEY_PREFIX + id)
+                .remove(ENABLED_PREFIX + id).commit();
         if (ok) RawLogger.write(ctx, "EVENT", "JSON_PLUGIN_REMOVE|id=" + id);
         return ok;
     }

@@ -2430,7 +2430,7 @@ public class MainActivity extends Activity {
         btnPluginToggle.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { togglePluginSystem(); }
         });
-        btnPluginManage = nearbySmallButton("授权插件", night);
+        btnPluginManage = nearbySmallButton("插件列表", night);
         btnPluginManage.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         btnPluginManage.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { showPluginManageDialog(); }
@@ -2698,12 +2698,20 @@ public class MainActivity extends Activity {
         btnPluginToggle.setBackgroundColor(on ? Color.parseColor("#2E7D32")
                 : Color.parseColor(night ? "#2C2C2C" : "#FFFFFF"));
         int n = PluginTrust.count(this);
-        if (btnPluginManage != null) btnPluginManage.setText("授权插件（" + n + "）");
-        if (btnPluginJson != null) btnPluginJson.setText("JSON 插件（" + JsonPlugin.installedCount(this) + "）");
+        List<JsonPlugin.Plugin> js = JsonPlugin.installed(this);
+        int enabledJson = 0;
+        for (JsonPlugin.Plugin p : js) {
+            if (JsonPlugin.isEnabledPref(this, p.id)) enabledJson++;
+        }
+        if (btnPluginManage != null) btnPluginManage.setText("插件列表（" + (js.size() + n) + "）");
+        if (btnPluginJson != null) btnPluginJson.setText("JSON 插件（" + js.size() + "）");
         if (tvPluginState != null) {
-            tvPluginState.setText(on
-                    ? "API 已对 " + n + " 个已授权插件开放；网关组件已启用。内置「调试工具」已启用：点「JSON 插件」打开 Activity 可移动调试窗口（底层全部采集信息）。"
-                    : "API 已关闭：网关组件禁用。内置「调试工具」与已加载的 JSON 插件均不启用。");
+            if (on) {
+                tvPluginState.setText("网关 API 已开放：已授权第三方插件 " + n + " 个；内置 / JSON 插件 "
+                        + js.size() + " 个（启用 " + enabledJson + " 个）。点「插件列表」查看完整列表、启用 / 停用与授权；点「JSON 插件」打开调试窗口或加载插件。");
+            } else {
+                tvPluginState.setText("API 已关闭：网关组件禁用；内置 / JSON 插件全部不启用。");
+            }
         }
     }
 
@@ -2738,8 +2746,9 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private void showPluginManageDialog() {
-        final List<PluginCandidate> list = new ArrayList<>();
+    /** 扫描已安装的第三方插件 App（声明 action = PluginApi.PLUGIN_DISCOVER_ACTION）。 */
+    private List<PluginCandidate> scanPluginCandidates() {
+        List<PluginCandidate> list = new ArrayList<>();
         try {
             PackageManager pm = getPackageManager();
             Intent probe = new Intent(PluginApi.PLUGIN_DISCOVER_ACTION);
@@ -2766,37 +2775,226 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             RawLogger.error(this, "PLUGIN_SCAN", t);
         }
-        if (list.isEmpty()) {
-            new AlertDialog.Builder(this)
-                    .setTitle("授权插件（" + PluginTrust.count(this) + "）")
-                    .setMessage("未发现已安装的插件应用。\n\n插件 App 需在清单中声明：\n"
-                            + "action = " + PluginApi.PLUGIN_DISCOVER_ACTION + "\n\n"
-                            + "授权记录按「包名 + 签名证书」绑定；插件换签名后授权自动失效。"
-                            + "协议说明见开源目录 PLUGIN_API.md。")
-                    .setPositiveButton("确定", null)
-                    .show();
-            return;
+        return list;
+    }
+
+    private TextView pluginSectionHeader(String text, int color) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setTypeface(null, Typeface.BOLD);
+        tv.setTextColor(color);
+        tv.setPadding(0, dp(10), 0, dp(3));
+        return tv;
+    }
+
+    private LinearLayout pluginListRow(String title, String subtitle, String action, boolean active,
+                                       boolean night, int cMain, int cSub, int cAccent,
+                                       View.OnClickListener click) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackgroundColor(Color.parseColor(night ? "#2C2C2C" : "#F1F1F1"));
+        row.setPadding(dp(10), dp(8), dp(10), dp(8));
+        row.setClickable(true);
+        row.setOnClickListener(click);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText(title);
+        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tvTitle.setTypeface(null, Typeface.BOLD);
+        tvTitle.setTextColor(cMain);
+        tvTitle.setSingleLine(true);
+        tvTitle.setEllipsize(TextUtils.TruncateAt.END);
+        texts.addView(tvTitle);
+        TextView tvSub = new TextView(this);
+        tvSub.setText(subtitle);
+        tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tvSub.setTextColor(cSub);
+        tvSub.setLineSpacing(0f, 1.1f);
+        texts.addView(tvSub);
+        row.addView(texts, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
+
+        TextView tvAct = new TextView(this);
+        tvAct.setText(action + " ›");
+        tvAct.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tvAct.setTextColor(active ? cAccent : cSub);
+        tvAct.setPadding(dp(10), 0, 0, 0);
+        row.addView(tvAct);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+        lp.setMargins(0, dp(3), 0, 0);
+        row.setLayoutParams(lp);
+        return row;
+    }
+
+    /** v1.9.6 插件列表：内置 / JSON 插件（启用、停用）+ 第三方插件 App（逐个授权）。 */
+    private void showPluginManageDialog() {
+        final List<PluginCandidate> candidates = scanPluginCandidates();
+        final List<JsonPlugin.Plugin> js = JsonPlugin.installed(this);
+        final boolean night = isNightPref();
+        final int cMain = Color.parseColor(night ? "#F5F5F5" : "#212121");
+        final int cSub = Color.parseColor(night ? "#BDBDBD" : "#616161");
+        final int cSection = Color.parseColor(night ? "#FFCC80" : "#8D4E00");
+        final int cAccent = Color.parseColor(night ? "#81D4FA" : "#1565C0");
+        final AlertDialog[] holder = new AlertDialog[1];
+        final boolean systemOn = PluginTrust.isSystemEnabled(this);
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(16), dp(4), dp(16), dp(8));
+
+        TextView intro = new TextView(this);
+        intro.setText("内置 / JSON 插件可直接启用或停用；第三方插件 App 需在此逐个授权后，才能通过受控网关读取记录状态摘要（不含坐标、不含轨迹）并控制已开始的记录。");
+        intro.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        intro.setTextColor(cSub);
+        intro.setLineSpacing(0f, 1.15f);
+        body.addView(intro);
+
+        // ---------- 分节一：内置 / JSON 插件 ----------
+        int enabledJson = 0;
+        for (JsonPlugin.Plugin p : js) {
+            if (JsonPlugin.isEnabledPref(this, p.id)) enabledJson++;
         }
-        String[] labels = new String[list.size()];
-        for (int i = 0; i < list.size(); i++) {
-            PluginCandidate c = list.get(i);
-            labels[i] = c.label + "（" + (c.authorized
-                    ? "已授权：" + PluginApi.capsSummary(c.caps) : "未授权") + "）";
+        body.addView(pluginSectionHeader("内置 / JSON 插件（" + js.size() + " 个 · 启用 "
+                + (systemOn ? enabledJson : 0) + " 个）", cSection));
+        if (js.isEmpty()) {
+            TextView none = new TextView(this);
+            none.setText("没有可用的 JSON 插件。");
+            none.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            none.setTextColor(cSub);
+            body.addView(none);
         }
+        for (final JsonPlugin.Plugin p : js) {
+            boolean enabled = JsonPlugin.isEnabled(this, p.id);
+            String sub = (p.builtin ? "内置" : "已加载") + " · type=" + p.type + " · v" + p.version + " · "
+                    + (JsonPlugin.TYPE_DEBUG.equals(p.type)
+                    ? "Activity 可移动调试窗口（底层全部采集信息）" : "应用内声明浮窗（白名单字段）");
+            body.addView(pluginListRow(p.name, sub,
+                    enabled ? "已启用" : "已停用", enabled, night, cMain, cSub, cAccent,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            if (holder[0] != null) holder[0].dismiss();
+                            showJsonPluginSettings(p);
+                        }
+                    }));
+        }
+
+        // ---------- 分节二：第三方插件 App · 受控网关 ----------
+        body.addView(pluginSectionHeader("第三方插件 App · 受控网关（已授权 "
+                + PluginTrust.count(this) + " 个）", cSection));
+        if (candidates.isEmpty()) {
+            TextView hint = new TextView(this);
+            hint.setText("未发现已安装的第三方插件 App。\n"
+                    + "插件 App 需在清单中声明：\n"
+                    + "action = " + PluginApi.PLUGIN_DISCOVER_ACTION + "\n"
+                    + "安装后点下方「刷新」即可出现在此列表里并逐个授权。\n"
+                    + "授权按「包名 + 签名证书」绑定；插件换签名后授权自动失效。协议见开源目录 PLUGIN_API.md。");
+            hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            hint.setTextColor(cSub);
+            hint.setLineSpacing(0f, 1.15f);
+            hint.setPadding(0, dp(4), 0, dp(6));
+            body.addView(hint);
+        } else {
+            for (final PluginCandidate c : candidates) {
+                String sub = c.pkg + " · 证书 " + PluginTrust.shortSig(c.sig);
+                String act = c.authorized ? "已授权：" + PluginApi.capsSummary(c.caps) : "未授权";
+                body.addView(pluginListRow(c.label, sub, act, c.authorized, night, cMain, cSub, cAccent,
+                        new View.OnClickListener() {
+                            @Override public void onClick(View v) {
+                                if (holder[0] != null) holder[0].dismiss();
+                                showPluginCapDialog(c);
+                            }
+                        }));
+            }
+        }
+
+        ScrollView sc = new ScrollView(this);
+        sc.addView(body, new ScrollView.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         AlertDialog.Builder b = new AlertDialog.Builder(this)
-                .setTitle("授权插件（" + PluginTrust.count(this) + "）")
-                .setItems(labels, new DialogInterface.OnClickListener() {
+                .setTitle("插件列表 · " + Experimental.BADGE)
+                .setView(sc)
+                .setPositiveButton("刷新", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) {
-                        showPluginCapDialog(list.get(which));
+                        showPluginManageDialog();
                     }
                 })
                 .setNegativeButton("关闭", null);
         if (PluginTrust.count(this) > 0) {
-            b.setNeutralButton("撤销全部", new DialogInterface.OnClickListener() {
+            b.setNeutralButton("撤销全部授权", new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface d, int which) {
                     PluginTrust.revokeAll(MainActivity.this);
                     refreshPluginUi();
-                    Toast.makeText(MainActivity.this, "已撤销全部插件授权", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, "已撤销全部第三方插件授权", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+        holder[0] = b.show();
+    }
+
+    /** v1.9.6 单个 JSON 插件的详情 / 启用 / 停用 / 打开。 */
+    private void showJsonPluginSettings(final JsonPlugin.Plugin p) {
+        if (p == null) return;
+        final boolean enabled = JsonPlugin.isEnabled(this, p.id);
+        final boolean isDebug = JsonPlugin.TYPE_DEBUG.equals(p.type);
+        StringBuilder msg = new StringBuilder();
+        msg.append("来源：").append(p.builtin ? "内置（默认安装）" : "用户加载的 JSON 插件")
+                .append("\nid：").append(p.id)
+                .append("\n版本：").append(p.version)
+                .append("\n类型：").append(p.type)
+                .append(isDebug ? "（Activity 可移动调试窗口，显示底层全部采集信息）"
+                        : "（应用内声明浮窗，白名单字段）")
+                .append("\n标题：").append(p.title)
+                .append("\n刷新间隔：").append(p.refreshMs).append(" ms");
+        if (!isDebug) {
+            msg.append("\n字段（").append(p.fields.length).append("）：")
+                    .append(TextUtils.join(" / ", p.fields));
+        }
+        msg.append("\n状态：").append(JsonPlugin.enabledLabel(enabled));
+        if (!enabled) {
+            msg.append("\n\n已停用：不会自动打开，也不出现在「JSON 插件」的可打开列表里；"
+                    + "若调试窗口或声明浮窗正在显示，停用后会立即关闭。");
+        }
+        msg.append("\n\n声明式 JSON 插件，不加载任何代码、不申请新权限。");
+
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle(p.name)
+                .setMessage(msg.toString())
+                .setNegativeButton("关闭", null);
+        if (!enabled) {
+            b.setPositiveButton("启用", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int which) {
+                    if (JsonPlugin.setEnabled(MainActivity.this, p.id, true)) {
+                        refreshPluginUi();
+                        Toast.makeText(MainActivity.this, "已启用「" + p.name + "」", Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(MainActivity.this, "启用失败：插件系统未开启", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+        } else {
+            b.setPositiveButton(isDebug ? "打开调试窗口" : "打开声明浮窗",
+                    new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int which) {
+                            openJsonPlugin(p);
+                        }
+                    });
+            b.setNeutralButton("停用", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int which) {
+                    if (JsonPlugin.setEnabled(MainActivity.this, p.id, false)) {
+                        if (debugOverlayShowing && debugOverlayPlugin != null
+                                && p.id.equals(debugOverlayPlugin.id)) {
+                            hideDebugOverlay();
+                        }
+                        refreshPluginUi();
+                        Toast.makeText(MainActivity.this, "已停用「" + p.name + "」",
+                                Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(MainActivity.this, "停用失败：插件系统未开启",
+                                Toast.LENGTH_SHORT).show();
+                    }
                 }
             });
         }
@@ -2878,8 +3076,10 @@ public class MainActivity extends Activity {
             boolean isDebugWindow = JsonPlugin.TYPE_DEBUG.equals(p.type);
             boolean open = debugOverlayShowing && debugOverlayPlugin != null
                     && debugOverlayPlugin.id.equals(p.id);
+            boolean enabled = JsonPlugin.isEnabled(this, p.id);
             String act;
-            if (isDebugWindow) act = "打开 Activity 调试窗口";
+            if (!enabled) act = "已停用 · 点击查看";
+            else if (isDebugWindow) act = "打开 Activity 调试窗口";
             else act = open ? "浮窗已打开，点击关闭" : "打开声明浮窗";
             items.add((p.builtin ? "内置" : "已加载") + " · " + p.name + " v" + p.version
                     + "（" + act + "）");
@@ -2891,13 +3091,18 @@ public class MainActivity extends Activity {
                 .setMessage("声明式 JSON 插件：不加载代码、不申请新权限。\n"
                         + "· type = debug：打开 Activity 可移动调试窗口（内置「调试工具」，显示底层全部采集信息）；\n"
                         + "· type = overlay：从白名单字段里选择并显示为应用内调试浮窗。\n"
-                        + "内置「调试工具」默认已安装；插件系统关闭时全部不启用。\n"
+                        + "内置「调试工具」默认已安装；每个插件的启用 / 停用在「插件列表」里单独管理，插件系统关闭时全部不启用。\n"
                         + "JSON 首部必须是对象（以 { 开头），gpshp_plugin = 1。\n"
                         + "overlay 可用字段：" + JsonPlugin.fieldListText())
                 .setItems(items.toArray(new String[0]), new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) {
                         if (which < list.size()) {
-                            toggleJsonPlugin(list.get(which));
+                            JsonPlugin.Plugin p = list.get(which);
+                            if (!JsonPlugin.isEnabled(MainActivity.this, p.id)) {
+                                showJsonPluginSettings(p);
+                            } else {
+                                toggleJsonPlugin(p);
+                            }
                         } else if (which == list.size()) {
                             pickJsonPluginFile();
                         } else {
@@ -3019,6 +3224,10 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "插件系统未开启，「" + p.name + "」不启用", Toast.LENGTH_LONG).show();
             return;
         }
+        if (!JsonPlugin.isEnabled(this, p.id)) {
+            Toast.makeText(this, "「" + p.name + "」已停用，请先在「插件列表」里启用", Toast.LENGTH_LONG).show();
+            return;
+        }
         Intent i = new Intent(this, DebugToolActivity.class);
         i.putExtra(DebugToolActivity.EXTRA_TITLE, p.title);
         i.putExtra(DebugToolActivity.EXTRA_REFRESH_MS, p.refreshMs);
@@ -3038,6 +3247,10 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "插件系统未开启，「" + p.name + "」不启用", Toast.LENGTH_LONG).show();
             return;
         }
+        if (!JsonPlugin.isEnabled(this, p.id)) {
+            Toast.makeText(this, "「" + p.name + "」已停用，请先在「插件列表」里启用", Toast.LENGTH_LONG).show();
+            return;
+        }
         if (JsonPlugin.TYPE_DEBUG.equals(p.type)) {
             openDebugToolWindow(p);
             return;
@@ -3055,6 +3268,10 @@ public class MainActivity extends Activity {
         if (rootHost == null || p == null) return;
         if (!PluginTrust.isSystemEnabled(this)) {
             Toast.makeText(this, "插件系统未开启，「" + p.name + "」不启用", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!JsonPlugin.isEnabled(this, p.id)) {
+            Toast.makeText(this, "「" + p.name + "」已停用，请先在「插件列表」里启用", Toast.LENGTH_LONG).show();
             return;
         }
         if (debugOverlay != null && rootHost.indexOfChild(debugOverlay) >= 0) {

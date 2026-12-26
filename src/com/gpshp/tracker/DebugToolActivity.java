@@ -67,6 +67,12 @@ public class DebugToolActivity extends Activity {
                 finish();
                 return;
             }
+            if (!JsonPlugin.isEnabled(DebugToolActivity.this, pluginId)) {
+                Toast.makeText(DebugToolActivity.this, "「" + pluginTitle + "」已停用，窗口已关闭",
+                        Toast.LENGTH_SHORT).show();
+                finish();
+                return;
+            }
             refreshOnce();
             handler.postDelayed(this, Math.max(JsonPlugin.MIN_REFRESH_MS, refreshMs));
         }
@@ -79,6 +85,10 @@ public class DebugToolActivity extends Activity {
             return;
         }
         readExtras(getIntent());
+        if (!JsonPlugin.isEnabled(this, pluginId)) {
+            finish();
+            return;
+        }
         setupWindow();
         buildUi();
         mainHandlerPostTickNow();
@@ -427,7 +437,7 @@ public class DebugToolActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (!PluginTrust.isSystemEnabled(this)) {
+        if (!PluginTrust.isSystemEnabled(this) || !JsonPlugin.isEnabled(this, pluginId)) {
             finish();
             return;
         }
