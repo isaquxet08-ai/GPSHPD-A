@@ -15,6 +15,7 @@ import android.location.GnssStatus;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -158,6 +159,51 @@ public class TrackService extends Service {
         }
     };
 
+    // v1.9.0 低电量提示：记录中电量 <=15% 且未充电时提醒一次，回到 20% 以上或开始充电后重置
+    private boolean batteryRegistered = false;
+    private boolean lowBatteryWarned = false;
+    private final BroadcastReceiver batteryReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            try {
+                if (intent == null) return;
+                int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                if (level < 0 || scale <= 0) return;
+                int pct = Math.round(level * 100f / scale);
+                int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                boolean charging = status == BatteryManager.BATTERY_STATUS_CHARGING
+                        || status == BatteryManager.BATTERY_STATUS_FULL;
+                if (pct <= 15 && !charging && !lowBatteryWarned) {
+                    lowBatteryWarned = true;
+                    RawLogger.write(TrackService.this, "BATTERY_LOW", "pct=" + pct + "|running=" + running);
+                    setNotificationText("电量低 " + pct + "% · 仍在记录，建议尽快保存或充电");
+                    broadcastStatus("电量低（" + pct + "%），建议尽快保存记录或连接电源");
+                } else if (pct > 20 || charging) {
+                    lowBatteryWarned = false;
+                }
+            } catch (Throwable t) {
+                RawLogger.error(TrackService.this, "BATTERY_RECEIVER", t);
+            }
+        }
+    };
+
+    private void registerBatteryReceiver() {
+        if (batteryRegistered) return;
+        try {
+            Intent sticky = registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            batteryRegistered = true;
+            if (sticky != null) batteryReceiver.onReceive(this, sticky);
+        } catch (Throwable t) {
+            RawLogger.error(this, "BATTERY_REGISTER_FAILED", t);
+        }
+    }
+
+    private void unregisterBatteryReceiver() {
+        if (!batteryRegistered) return;
+        batteryRegistered = false;
+        try { unregisterReceiver(batteryReceiver); } catch (Throwable ignored) { }
+    }
+
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public void onCreate() {
@@ -276,7 +322,9 @@ public class TrackService extends Service {
                 + "|logFile=" + TrackStore.logLocationDescription(this) + RawLogger.fileName());
         lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
         paused = false;
+        lowBatteryWarned = false;
         registerScreenReceiver();
+        registerBatteryReceiver();
         boolean screenOn = true;
         try {
             PowerManager pm0 = (PowerManager) getSystemService(Context.POWER_SERVICE);
@@ -499,6 +547,17 @@ public class TrackService extends Service {
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentIntent(pi)
                 .setOngoing(true);
+        // v1.9.0 通知栏快捷操作：暂停 / 继续、停止并保存（不用切回 App）
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT
+                | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+        Intent pauseI = new Intent(this, TrackService.class)
+                .setAction(paused ? ACTION_RESUME : ACTION_PAUSE);
+        PendingIntent pausePi = PendingIntent.getService(this, 2, pauseI, piFlags);
+        Intent stopI = new Intent(this, TrackService.class).setAction(ACTION_STOP);
+        PendingIntent stopPi = PendingIntent.getService(this, 3, stopI, piFlags);
+        b.addAction(R.mipmap.ic_launcher, paused ? getString(R.string.action_resume)
+                : getString(R.string.action_pause), pausePi);
+        b.addAction(R.mipmap.ic_launcher, getString(R.string.action_stop_save), stopPi);
         return b.build();
     }
 
@@ -1295,6 +1354,7 @@ public class TrackService extends Service {
         endListeners();
         lm = null;
         unregisterScreenReceiver();
+        unregisterBatteryReceiver();
         savedRateHz = -1;
         sensors.stop();
         stopHrClient();
@@ -1365,6 +1425,7 @@ public class TrackService extends Service {
 
     @Override public void onDestroy() {
         unregisterScreenReceiver();
+        unregisterBatteryReceiver();
         stopHrClient();
         if (voice != null) {
             try { voice.shutdown(); } catch (Throwable ignored) { }

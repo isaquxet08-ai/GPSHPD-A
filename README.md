@@ -1,11 +1,11 @@
 # GPSHP Tracker
 
-> 约 145 KB 的 Android 原生轨迹与运动记录器：免费 GNSS 定位、红线实时绘线、跑步 / 跳绳运动模式（配速 / 次数 / 计圈 / 语音 / 目标）、BLE 心率设备、免费街道 / 卫星双底图、全传感器融合、原样日志、GPX / KML / CSV 与活动图导出。无第三方库、无广告、无联网上传。
+> 约 165 KB 的 Android 原生轨迹与运动记录器：免费 GNSS 定位、红线实时绘线、跑步 / 跳绳运动模式（配速 / 次数 / 计圈 / 语音 / 目标）、BLE 心率设备、免费街道 / 卫星双底图、全传感器融合、原样日志、GPX / KML / CSV 与活动图导出、新手引导、换机备份 / 恢复、GPX 导入、夜间模式与简单模式。无第三方库、无广告、无联网上传。
 
 [![Platform](https://img.shields.io/badge/Android-7.0%20(API%2024)%20%E2%80%93%2016%20(API%2036)-3DDC84?logo=android&logoColor=white)](#)
 [![Language](https://img.shields.io/badge/Language-Java%208-orange)](#)
 [![Dependencies](https://img.shields.io/badge/Dependencies-none-blue)](#)
-[![APK](https://img.shields.io/badge/APK-~125%20KB-lightgrey)](#)
+[![APK](https://img.shields.io/badge/APK-~165%20KB-lightgrey)](#)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
 ## 特性
@@ -29,8 +29,15 @@
 - **轨迹导出**：GPX 1.1 / KML / CSV，写入 `GPSHP/exports/`。
 - **活动图 PNG**：1080×1560 带底图、红线、距离 / 用时 / 配速、海拔 / 爬升 / 步数、账户与坐标轴；导出前自动补齐视野内缺失瓦片，输出到 `CAMM PhotoAddress` 文件夹。
 - **地图视角**：开始 / 继续记录时恢复跟随，首个定位点立即居中；冷启动默认中心使用上次最后定位位置（本机偏好，无记录时回退北京）；定位前显示「正在搜索卫星，定位后自动跳转」。
+- **新手引导与后台保活**：首次启动四屏向导（欢迎 / 权限用途 / 后台保活 / 离线隐私）；之后每次启动（7 天内最多一次）静默检查电池优化白名单、后台定位、通知权限，缺项时给出本机厂商（小米 / 华为 / 荣耀 / OPPO 一加 realme / vivo iQOO / 魅族 / 三星）的路径提示；「更多功能」可随时重跑。
+- **记录管理**：历史记录列表点击某条可查看概况并加载 / 重命名 / 删除 / 分享摘要；重命名自动过滤非法字符并防重名。
+- **换机备份 / 恢复**：全部 `.data` 轨迹 + 应用设置打包为纯离线 zip（保存到 `GPSHP/backup/`，公开目录不可写时回退 `Download/GPSHP/backup/`）；恢复时校验条目名与大小、不覆盖同名记录、拒绝任何蓝牙密钥；换机或卸载前可自主迁移。
+- **分享与 GPX 导入**：系统分享面板发送纯文字运动摘要（不含经纬度）或带文字摘要的活动图；可导入其他 App 导出的 `.gpx`（解析经纬度 / 海拔 / 时间 / 心率，转存为 `.data` 并加载）。
+- **夜间模式与简单模式**：夜间模式压暗地图并切换深色界面配色（活动图导出仍为日间）；简单模式隐藏账户 / 权限 / 存储 / 日志 / 诊断 / 传感器等高级按钮并放大字体。
+- **低电量与定位异常提示**：记录中电量 ≤15% 且未充电提醒一次；超过 20 秒未收到定位时在地图提示检查开阔处或定位诊断。
+- **通知栏快捷操作与桌面快捷方式**：前台通知带「暂停 / 继续」「停止并保存」；长按桌面图标可直接「开始记录轨迹」。
 - **记录体验**：暂停 / 继续、低功耗息屏降频、轨迹回放、速度着色、按天自动分段（默认关）、崩溃 / 被杀后恢复未保存轨迹（`recovery.data`）。
-- **极简体积**：17 个 Java 文件 + 极少量资源，无 AndroidX、无地图 SDK、无网络 / 图片 / 蓝牙 / 语音框架，APK 约 145 KB。
+- **极简体积**：20 个 Java 文件 + 极少量资源，无 AndroidX、无地图 SDK、无网络 / 图片 / 蓝牙 / 语音框架，APK 约 165 KB。
 
 ## 支持范围
 
@@ -49,7 +56,7 @@
 ```bash
 export ANDROID_HOME=/path/to/android-sdk
 ./build.sh
-# 输出：build/GPSHP_Tracker_v1.8.3.apk
+# 输出：build/GPSHP_Tracker_v1.9.0.apk
 ```
 
 - 首次运行会自动在 `keystore/gpshp-release.jks` 生成本地签名密钥，密码写入 `keystore/gpshp-release.jks.pass`；两者都在 `.gitignore` 中，**不会入库**。请自行备份，丢失后无法覆盖升级同一包名的已安装版本。
@@ -143,6 +150,7 @@ FOOTER|POINTS=n|DISTANCE_M=x|DURATION_S=y|ELEV_GAIN_M=x|ELEV_LOSS_M=x|MAX_ALT_M=
 ## 隐私说明
 
 - 所有轨迹、日志、缓存只保存在本机存储，应用没有任何统计、上报或云端同步代码。
+- 「备份与恢复」生成的 zip 只写入公共存储 `GPSHP/backup/`（或 `Download/GPSHP/backup/`），为普通明文 zip，由用户自行保管与传递；其中不包含蓝牙认证密钥（`hr_auth_key*` 永远跳过）。
 - 唯一的网络请求是向上述底图服务获取瓦片；不携带账号、设备标识或轨迹信息（仅带固定 `User-Agent: GPSHP-Tracker/1.0`）。
 - 账户名与账户 ID 完全由用户自行填写，仅写入 `.data` 文件。
 
@@ -159,6 +167,9 @@ src/com/gpshp/tracker/
   TilePlan.java                      瓦片预下载缩放级别规划（全级别 / 国家级别）
   CalibrationDialog.java             启动校准检查（自动项提示 + 罗盘手动引导）
   ExportPlan.java                    活动图视野与缩放级别的纯计算（补图与绘制共用）
+  PublicSupport.java                 OEM 保活指引、引导文案、分享摘要、记录文件名规范化
+  GpxImporter.java                   GPX 导入解析（经纬度 / 海拔 / 时间 / 心率）
+  BackupRestore.java                 换机备份 / 恢复（zip 打包与校验、设置序列化，跳过密钥）
   Workout.java                       运动类型、配速、跳绳 MET 卡路里、心率区间、计圈距离等纯计算
   BleHrClient.java                   BLE 标准心率服务（0x180D）扫描 / 连接 / 重连
   WorkoutVoice.java                  系统 TTS 语音播报与震动提示
@@ -175,7 +186,7 @@ CHANGELOG.md                         版本记录
 
 ## 版本记录
 
-当前版本 **v1.8.3**。完整历史见 [CHANGELOG.md](CHANGELOG.md)，主要包括：原样日志、保存策略重构、Android 7–16 存储与崩溃兼容、全传感器融合、双底图、缩放兜底与全缩放级别补瓦片、活动图导出补图、启动校准与罗盘画 8 字引导、静止防漂移与海拔保护、跑步 / 跳绳运动模式、BLE 心率设备与地图手环黄色距离箭头。
+当前版本 **v1.9.0**。完整历史见 [CHANGELOG.md](CHANGELOG.md)，主要包括：原样日志、保存策略重构、Android 7–16 存储与崩溃兼容、全传感器融合、双底图、缩放兜底与全缩放级别补瓦片、活动图导出补图、启动校准与罗盘画 8 字引导、静止防漂移与海拔保护、跑步 / 跳绳运动模式、BLE 心率设备与地图手环黄色距离箭头、罗盘抗抖动、面向普通用户的新手引导 / 后台保活自检 / 记录管理 / 换机备份恢复 / 分享 / GPX 导入 / 夜间模式 / 简单模式 / 低电量与定位异常提示 / 通知栏操作。
 
 ## 已知限制
 

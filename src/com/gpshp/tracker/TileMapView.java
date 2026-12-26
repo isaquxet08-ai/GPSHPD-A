@@ -78,6 +78,15 @@ public class TileMapView extends View {
     private static final Paint LEGEND_TEXT = textPaint(Color.WHITE, 19f, false);
     private static final Paint CREDIT_LIGHT = textPaint(Color.parseColor("#E6FFFFFF"), 15f, false);
     private static final Paint CREDIT_DARK = textPaint(Color.parseColor("#CC37474F"), 15f, false);
+    // v1.9.0 夜间模式配色（仅屏幕显示生效；活动图导出固定走日间配色）
+    private static final Paint NIGHT_BG = colorPaint(Color.parseColor("#12161C"));
+    private static final Paint NIGHT_GRID = strokePaint(Color.parseColor("#2A3340"), 1f);
+    private static final Paint NIGHT_GRID_TEXT = textPaint(Color.parseColor("#5B6B7C"), 18f, false);
+    private static final Paint NIGHT_OVERLAY_BG = colorPaint(Color.parseColor("#CC0E1116"));
+    private static final Paint NIGHT_OVERLAY_BG_HI = colorPaint(Color.parseColor("#CC8E1B1B"));
+    private static final Paint NIGHT_OVERLAY_SUB = textPaint(Color.parseColor("#FFB3B8"), 17f, false);
+    private static final Paint NIGHT_SCRIM = colorPaint(Color.parseColor("#7A0A1018"));
+    private static volatile boolean nightMode = false;
     private static final android.graphics.Rect FB_SRC = new android.graphics.Rect();
     private static final android.graphics.Rect FB_DST = new android.graphics.Rect();
     static {
@@ -113,6 +122,11 @@ public class TileMapView extends View {
         p.setFakeBoldText(bold);
         return p;
     }
+
+    /** v1.9.0 夜间模式开关：压暗底图、换深色浮层配色，仅影响屏幕显示。 */
+    public static void setNightMode(boolean on) { nightMode = on; }
+
+    public static boolean isNightMode() { return nightMode; }
 
     // 轨迹 Path 缓存：相对首个轨迹点做偏移，避免 Z19 下 float 世界坐标精度丢失
     private final Path worldPath = new Path();
@@ -504,14 +518,14 @@ public class TileMapView extends View {
                     currentLocation, bearing, true, accountName, accountId,
                     gpsSats, beidouSats, providerText,
                     activeNotice(), isNoticeHighlighted(),
-                    null, 0, 0, speedColorMode);
+                    null, 0, 0, speedColorMode, nightMode);
             return;
         }
         render(canvas, w, h, points, centerLat, centerLon, zoom,
                 currentLocation, bearing, true, accountName, accountId,
                 gpsSats, beidouSats, providerText,
                 activeNotice(), isNoticeHighlighted(),
-                worldPath, pathBaseX, pathBaseY, speedColorMode);
+                worldPath, pathBaseX, pathBaseY, speedColorMode, nightMode);
         // v1.7.2 绑定设备的黄色箭头（仅实时屏幕显示，不进入活动图导出）
         if (companionConnected && currentLocation != null) {
             drawHrCompanion(canvas, w, h, worldX(centerLon, zoom), worldY(centerLat, zoom));
@@ -582,7 +596,8 @@ public class TileMapView extends View {
                               int gpsSats, int beidouSats, String provider,
                               String saveNotice, boolean highlight) {
         render(canvas, w, h, pts, cLat, cLon, z, current, bearing, drawOverlay,
-                accName, accId, gpsSats, beidouSats, provider, saveNotice, highlight, null, 0, 0, false);
+                accName, accId, gpsSats, beidouSats, provider, saveNotice, highlight, null, 0, 0, false,
+                nightMode);
     }
 
     private static void render(Canvas canvas, int w, int h, List<TrackPoint> pts,
@@ -591,10 +606,10 @@ public class TileMapView extends View {
                                boolean drawOverlay, String accName, String accId,
                                int gpsSats, int beidouSats, String provider,
                                String saveNotice, boolean highlight, Path cachedPath,
-                               double baseX, double baseY, boolean speedColored) {
+                               double baseX, double baseY, boolean speedColored, boolean night) {
         double cwx = worldX(cLon, z);
         double cwy = worldY(cLat, z);
-        canvas.drawColor(BG_PAINT.getColor());
+        canvas.drawColor(night ? NIGHT_BG.getColor() : BG_PAINT.getColor());
 
         // 1. 免费 OSM 瓦片底图
         int maxTile = 1 << z;
@@ -623,7 +638,8 @@ public class TileMapView extends View {
                 }
             }
         }
-        if (drawn < total) drawGrid(canvas, w, h, cLat, cLon, z);
+        if (night && drawn > 0) canvas.drawRect(0f, 0f, (float) w, (float) h, NIGHT_SCRIM);
+        if (drawn < total) drawGrid(canvas, w, h, cLat, cLon, z, night);
 
         // 2. 红线轨迹（白描边 + 红色主线）：使用世界坐标 Path 缓存，平移时免逐点重算
         if (pts != null && pts.size() > 0) {
@@ -694,10 +710,11 @@ public class TileMapView extends View {
         if (!drawOverlay) return;
 
         // 4. 右上角账户信息与坐标轴位置浮层
-        Paint bg = highlight ? OVERLAY_BG_HI : OVERLAY_BG;
+        Paint bg = night ? (highlight ? NIGHT_OVERLAY_BG_HI : NIGHT_OVERLAY_BG)
+                : (highlight ? OVERLAY_BG_HI : OVERLAY_BG);
         Paint title = OVERLAY_TITLE;
         Paint info = OVERLAY_INFO;
-        Paint sub = OVERLAY_SUB;
+        Paint sub = night ? NIGHT_OVERLAY_SUB : OVERLAY_SUB;
 
         String latLon = current != null
                 ? String.format(java.util.Locale.US, "LAT %.6f  LON %.6f", current.lat, current.lon)
@@ -727,7 +744,8 @@ public class TileMapView extends View {
         // 5. 左下角图例（红线轨迹 / GPS+北斗）
         float lw = Math.max(250f, 80f + LEGEND_TEXT.measureText("GPSHP 轨迹 · GPS+北斗") + 18f);
         float lh = 56f;
-        canvas.drawRoundRect(new RectF(14f, h - lh - 14f, 14f + lw, h - 14f), 12f, 12f, LEGEND_BG);
+        canvas.drawRoundRect(new RectF(14f, h - lh - 14f, 14f + lw, h - 14f), 12f, 12f,
+                night ? NIGHT_OVERLAY_BG : LEGEND_BG);
         canvas.drawLine(28f, h - 42f, 68f, h - 42f, LEGEND_LINE);
         canvas.drawText("GPSHP 轨迹 · GPS+北斗", 80f, h - 35f, LEGEND_TEXT);
 
@@ -735,7 +753,7 @@ public class TileMapView extends View {
         if (drawn > 0) {
             int mode = TileCache.getMode();
             String credit = mode == MAP_SATELLITE ? "影像 © Esri · Maxar · Earthstar" : "© OpenStreetMap contributors";
-            Paint cp = mode == MAP_SATELLITE ? CREDIT_LIGHT : CREDIT_DARK;
+            Paint cp = (night || mode == MAP_SATELLITE) ? CREDIT_LIGHT : CREDIT_DARK;
             canvas.drawText(credit, w - 16f - cp.measureText(credit), h - 18f, cp);
         }
     }
@@ -781,10 +799,12 @@ public class TileMapView extends View {
         return false;
     }
 
-    private static void drawGrid(Canvas c, int w, int h, double cLat, double cLon, int z) {
-        for (int x = 0; x < w; x += 64) c.drawLine(x, 0, x, h, GRID_PAINT);
-        for (int y = 0; y < h; y += 64) c.drawLine(0, y, w, y, GRID_PAINT);
-        c.drawText(String.format(java.util.Locale.US, "WGS-84  %.5f, %.5f  Z%d", cLat, cLon, z), 16f, 28f, GRID_TEXT_PAINT);
+    private static void drawGrid(Canvas c, int w, int h, double cLat, double cLon, int z, boolean night) {
+        Paint grid = night ? NIGHT_GRID : GRID_PAINT;
+        Paint text = night ? NIGHT_GRID_TEXT : GRID_TEXT_PAINT;
+        for (int x = 0; x < w; x += 64) c.drawLine(x, 0, x, h, grid);
+        for (int y = 0; y < h; y += 64) c.drawLine(0, y, w, y, grid);
+        c.drawText(String.format(java.util.Locale.US, "WGS-84  %.5f, %.5f  Z%d", cLat, cLon, z), 16f, 28f, text);
     }
 
     private static void drawDot(Canvas c, float x, float y, float r, int fill, int stroke) {
@@ -834,7 +854,8 @@ public class TileMapView extends View {
                 pts.isEmpty() ? null : pts.get(pts.size() - 1), 0f,
                 true, accountName, accountId, gps, bei, "GPS+北斗",
                 (workout ? Workout.label(data.workoutType) : "活动图") + " · "
-                        + (data.lastSaveTime.isEmpty() ? GpshpData.nowString() : data.lastSaveTime), true);
+                        + (data.lastSaveTime.isEmpty() ? GpshpData.nowString() : data.lastSaveTime), true,
+                null, 0, 0, false, false);
         canvas.restore();
 
         // 底部统计卡

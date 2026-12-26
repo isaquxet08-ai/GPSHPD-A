@@ -143,6 +143,19 @@ public class TrackStore {
         return f.exists() && f.delete();
     }
 
+    /** 重命名记录：把旧文件内容另存为新文件名并删除旧文件；失败返回 false。 */
+    public static boolean rename(Context ctx, String oldName, String newName) {
+        if (oldName == null || newName == null || oldName.equals(newName)) return false;
+        String content = read(ctx, oldName);
+        if (content == null) return false;
+        try {
+            save(ctx, newName, content, oldName);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     public static void delete(Context ctx, String fileName) {
         if (hasDirectAccess(ctx)) deleteDirect(fileName);
         if (StorageBackends.hasSaf(ctx)) StorageBackends.deleteSaf(ctx, fileName);

@@ -38,6 +38,9 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.List;
 
 public class MainActivity extends Activity {
@@ -48,10 +51,38 @@ public class MainActivity extends Activity {
     private static final int REQ_SAF_TREE = 102;
     private static final int REQ_BG_LOCATION = 103;
     private static final int REQ_BLE_PERMS = 104;
+    private static final int REQ_GPX_IMPORT = 105;
+    private static final int REQ_RESTORE_ZIP = 106;
+    /** 桌面长按图标快捷方式「开始记录」的启动 action。 */
+    public static final String ACTION_START_RECORD = "com.gpshp.tracker.action.START_RECORD";
 
     private TileMapView mapView;
     private Button btnRecord, btnSave, btnContinue, btnPause, btnReplay, btnMapMode, btnWorkout, btnLap;
     private TextView tvStats, tvStatus, tvTitleAccount;
+    // v1.9.0 面向大众：主题 / 简单模式引用
+    private LinearLayout rootLayout, headerLayout, panelLayout;
+    private LinearLayout rowAdvancedAccount, rowAdvancedTools;
+    private final ArrayList<Button> allButtons = new ArrayList<>();
+    private final ArrayList<LinearLayout> allRows = new ArrayList<>();
+    // v1.9.0 定位异常提示：长时间收不到定位时更新地图提示
+    private long lastLocationWall = 0L;
+    private long trackStartWall = 0L;
+    private final android.os.Handler gpsWatchHandler = new android.os.Handler();
+    private final Runnable gpsWatchTick = new Runnable() {
+        @Override public void run() {
+            try {
+                if (tracking && !paused && mapView != null) {
+                    long now = System.currentTimeMillis();
+                    long base = lastLocationWall > 0 ? lastLocationWall : trackStartWall;
+                    if (base > 0 && now - base >= 20000L) {
+                        mapView.setLocatingHint("已 " + ((now - base) / 1000)
+                                + " 秒未收到定位信号，请到开阔处或查看「定位诊断」");
+                    }
+                }
+            } catch (Throwable ignored) { }
+            gpsWatchHandler.postDelayed(this, 5000);
+        }
+    };
     private boolean paused = false;
     private boolean replaying = false;
     private float replayPos = 0f;
@@ -142,6 +173,7 @@ public class MainActivity extends Activity {
                 double lat = intent.getDoubleExtra("lat", 0);
                 double lon = intent.getDoubleExtra("lon", 0);
                 lastBearing = intent.getFloatExtra("bearing", lastBearing);
+                lastLocationWall = System.currentTimeMillis();
                 int gps = intent.getIntExtra("gps", 0);
                 int bei = intent.getIntExtra("beidou", 0);
                 String provider = intent.getStringExtra("provider");
@@ -250,6 +282,9 @@ public class MainActivity extends Activity {
             } else if (TrackService.ACTION_STATUS.equals(action)) {
                 String msg = intent.getStringExtra("message");
                 if (!TextUtils.isEmpty(msg)) tvStatus.setText(msg);
+                if (!TextUtils.isEmpty(msg) && msg.contains("电量低")) {
+                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                }
                 if (intent.hasExtra("paused")) {
                     paused = intent.getBooleanExtra("paused", paused);
                     updatePauseButton();
@@ -310,6 +345,7 @@ public class MainActivity extends Activity {
         loadedData.accountId = sp.getString("account_id", "");
 
         LinearLayout root = new LinearLayout(this);
+        rootLayout = root;
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.parseColor("#F5F5F5"));
         if (Build.VERSION.SDK_INT >= 35) {
@@ -326,6 +362,7 @@ public class MainActivity extends Activity {
 
         // 顶部标题栏
         LinearLayout header = new LinearLayout(this);
+        headerLayout = header;
         header.setBackgroundColor(Color.parseColor("#B71C1C"));
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(14), dp(10), dp(10), dp(10));
@@ -345,6 +382,8 @@ public class MainActivity extends Activity {
         // 地图（含右上角账户与坐标轴浮层、红线轨迹），左上角叠加底图模式切换按钮
         TileMapView.setMapMode(getSharedPreferences(PREF, MODE_PRIVATE)
                 .getInt("map_mode", TileMapView.MAP_STREET));
+        TileMapView.setNightMode(getSharedPreferences(PREF, MODE_PRIVATE)
+                .getBoolean("night_mode", false));
         mapView = new TileMapView(this);
         mapView.setAccount(loadedData.accountName, loadedData.accountId);
         FrameLayout mapWrap = new FrameLayout(this);
@@ -390,6 +429,7 @@ public class MainActivity extends Activity {
 
         // 操作按钮区
         LinearLayout panel = new LinearLayout(this);
+        panelLayout = panel;
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(10), dp(8), dp(10), dp(10));
         btnWorkout = button("运动模式", false);
@@ -403,16 +443,18 @@ public class MainActivity extends Activity {
                 btnContinue = button("继续当天记录", false),
                 button("红线活动图 PNG", false)
         }, new float[]{1f, 1.1f, 1.2f}));
-        panel.addView(row(new Button[]{
+        rowAdvancedAccount = row(new Button[]{
                 button("账户设置", false),
                 button("定位权限", false),
                 button("存储授权", false)
-        }, new float[]{1f, 1f, 1f}));
-        panel.addView(row(new Button[]{
+        }, new float[]{1f, 1f, 1f});
+        panel.addView(rowAdvancedAccount);
+        rowAdvancedTools = row(new Button[]{
                 button("原样日志", false),
                 button("定位诊断", false),
                 button("传感器", false)
-        }, new float[]{1f, 1f, 1f}));
+        }, new float[]{1f, 1f, 1f});
+        panel.addView(rowAdvancedTools);
         btnPause = button("暂停记录", false);
         btnLap = button("计圈", false);
         Button btnMore = button("更多功能", false);
@@ -530,7 +572,9 @@ public class MainActivity extends Activity {
         // v1.8.2 进入应用自动做一次传感器校准检查（首次或距上次超过 7 天）；若有待恢复轨迹先不打扰
         final boolean recoveryPending = !tracking
                 && new java.io.File(getFilesDir(), "recovery.data").exists();
-        if (!recoveryPending) {
+        // v1.9.0 首次启动先走新手引导（四屏），引导结束后再弹出校准检查
+        final boolean needOnboard = !sp.getBoolean("onboarding_done", false) && !recoveryPending;
+        if (!recoveryPending && !needOnboard) {
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
                 @Override public void run() {
                     try { CalibrationDialog.showIfNeeded(MainActivity.this); }
@@ -538,6 +582,54 @@ public class MainActivity extends Activity {
                 }
             }, 900L);
         }
+        applyTheme();
+        applySimpleMode();
+        handleStartIntent(getIntent());
+        if (needOnboard) {
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override public void run() {
+                    try { showOnboardingStep(0); }
+                    catch (Throwable t) { RawLogger.error(MainActivity.this, "ONBOARDING", t); }
+                }
+            }, 500L);
+        } else if (sp.getBoolean("onboarding_done", false)) {
+            // 之后每次进入都做一次非侵入式后台保活自检（7 天内最多提醒一次）
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override public void run() {
+                    try { checkKeepAlive(false); }
+                    catch (Throwable t) { RawLogger.error(MainActivity.this, "KEEPALIVE", t); }
+                }
+            }, 1400L);
+        }
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleStartIntent(intent);
+    }
+
+    /** 桌面快捷方式「开始记录」直接进入自由记录。 */
+    private void handleStartIntent(Intent intent) {
+        if (intent == null || !ACTION_START_RECORD.equals(intent.getAction())) return;
+        intent.setAction(null);
+        if (tracking) {
+            Toast.makeText(this, "正在记录中，无需重复开始", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ensurePermissions();
+        if (loadedData.points.isEmpty() && !loadedData.hasJumpSession()) {
+            getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                    .putString("workout_type", Workout.FREE)
+                    .putString("goal_type", Workout.GOAL_NONE)
+                    .putBoolean("auto_pause_on", false).apply();
+            loadedData.workoutType = Workout.FREE;
+            loadedData.goalType = Workout.GOAL_NONE;
+            loadedData.goalValue = 0;
+            resetLiveStats();
+        }
+        startTrackingService();
+        Toast.makeText(this, "快捷方式：已开始记录", Toast.LENGTH_SHORT).show();
     }
 
     private void setActions(ViewGroup group) {
@@ -595,6 +687,7 @@ public class MainActivity extends Activity {
             buttons[i].setLayoutParams(lp);
             r.addView(buttons[i]);
         }
+        allRows.add(r);
         return r;
     }
 
@@ -605,6 +698,7 @@ public class MainActivity extends Activity {
         b.setAllCaps(false);
         b.setBackgroundColor(Color.parseColor(primary ? "#E53935" : "#FFFFFF"));
         b.setTextColor(Color.parseColor(primary ? "#FFFFFF" : "#424242"));
+        allButtons.add(b);
         return b;
     }
 
@@ -676,11 +770,18 @@ public class MainActivity extends Activity {
     private void setTracking(boolean on) {
         tracking = on;
         btnRecord.setText(on ? "停止记录" : "开始记录");
-        btnRecord.setBackgroundColor(Color.parseColor(on ? "#424242" : "#E53935"));
+        btnRecord.setBackgroundColor(Color.parseColor(on ? "#424242"
+                : (isNightPref() ? "#C62828" : "#E53935")));
         btnContinue.setVisibility(on || currentFileName.isEmpty() ? View.GONE : View.VISIBLE);
-        if (!on) {
+        if (on) {
+            trackStartWall = System.currentTimeMillis();
+            lastLocationWall = 0L;
+            gpsWatchHandler.removeCallbacks(gpsWatchTick);
+            gpsWatchHandler.postDelayed(gpsWatchTick, 5000);
+        } else {
             paused = false;
             stopReplay();
+            gpsWatchHandler.removeCallbacks(gpsWatchTick);
             if (mapView != null) mapView.setLocatingHint("");
         }
         updatePauseButton();
@@ -688,8 +789,10 @@ public class MainActivity extends Activity {
 
     private void updatePauseButton() {
         if (btnPause == null) return;
+        boolean night = isNightPref();
         btnPause.setText(paused ? "继续记录" : "暂停记录");
-        btnPause.setTextColor(Color.parseColor(paused ? "#E53935" : "#424242"));
+        btnPause.setTextColor(Color.parseColor(paused ? (night ? "#EF5350" : "#E53935")
+                : (night ? "#E0E0E0" : "#424242")));
     }
 
     private boolean isServiceRunning() {
@@ -756,6 +859,7 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "轨迹快照失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
             return;
         }
+        final String shareSummary = PublicSupport.shareSummary(snapshot);
         final android.app.ProgressDialog progress = new android.app.ProgressDialog(this);
         progress.setTitle("正在导出活动图");
         progress.setMessage("正在检查底图瓦片…");
@@ -831,7 +935,7 @@ public class MainActivity extends Activity {
                                     })
                                     .setNeutralButton("分享图片", new DialogInterface.OnClickListener() {
                                         @Override public void onClick(DialogInterface d, int which) {
-                                            if (!PhotoStore.shareLast(MainActivity.this)) {
+                                            if (!PhotoStore.shareLast(MainActivity.this, shareSummary)) {
                                                 Toast.makeText(MainActivity.this,
                                                         "分享副本未生成，可在相册打开活动图后直接分享", Toast.LENGTH_LONG).show();
                                             }
@@ -1031,20 +1135,52 @@ public class MainActivity extends Activity {
         etId.setText(loadedData.accountId);
         box.addView(etName);
         box.addView(etId);
+        final SharedPreferences spAcc = getSharedPreferences(PREF, MODE_PRIVATE);
+        LinearLayout profileRow = new LinearLayout(this);
+        profileRow.setOrientation(LinearLayout.HORIZONTAL);
+        final EditText etWeight = new EditText(this);
+        etWeight.setHint("体重 kg");
+        etWeight.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        etWeight.setText(fmtNum(spAcc.getFloat("weight_kg", 60f)));
+        etWeight.setLayoutParams(new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
+        profileRow.addView(etWeight);
+        final EditText etAge = new EditText(this);
+        etAge.setHint("年龄");
+        etAge.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        etAge.setText(String.valueOf(spAcc.getInt("age_years", 30)));
+        etAge.setLayoutParams(new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
+        profileRow.addView(etAge);
+        box.addView(profileRow);
         new AlertDialog.Builder(this)
-                .setTitle("GPSHP 账户信息")
-                .setMessage("账户信息会写入 .data 文件，并在保存后显示于右上角")
+                .setTitle("GPSHP 账户信息与个人资料")
+                .setMessage("账户信息会写入 .data 文件，并在保存后显示于右上角；体重与年龄用于卡路里与心率区间估算，只存本机。")
                 .setView(box)
                 .setPositiveButton("保存", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) {
                         loadedData.accountName = etName.getText().toString().trim();
                         if (loadedData.accountName.isEmpty()) loadedData.accountName = "GPSHP 用户";
                         loadedData.accountId = etId.getText().toString().trim();
-                        getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                        float w = 60f;
+                        try {
+                            double v = Double.parseDouble(etWeight.getText().toString().trim().replace(',', '.'));
+                            if (v >= 20 && v <= 300) w = (float) v;
+                        } catch (Throwable ignored) { }
+                        int age = 30;
+                        try {
+                            int v = Integer.parseInt(etAge.getText().toString().trim());
+                            if (v >= 5 && v <= 120) age = v;
+                        } catch (Throwable ignored) { }
+                        spAcc.edit()
                                 .putString("account_name", loadedData.accountName)
-                                .putString("account_id", loadedData.accountId).apply();
+                                .putString("account_id", loadedData.accountId)
+                                .putFloat("weight_kg", w)
+                                .putInt("age_years", age).apply();
+                        loadedData.weightKg = w;
                         refreshTitleAccount();
                         mapView.setSaveNotice("账户：" + loadedData.accountName);
+                        updateStats();
+                        Toast.makeText(MainActivity.this, "已保存（体重 " + fmtNum(w)
+                                + " kg · 年龄 " + age + " 岁）", Toast.LENGTH_SHORT).show();
                     }
                 })
                 .setNegativeButton("取消", null)
@@ -1058,50 +1194,207 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "GPSHP/data 下暂无 .data 保存记录", Toast.LENGTH_LONG).show();
                 return;
             }
-            CharSequence[] items = new CharSequence[entries.size()];
+            ScrollView sv = new ScrollView(this);
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(dp(16), dp(6), dp(16), dp(4));
+            sv.addView(box);
             java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US);
             for (int i = 0; i < entries.size(); i++) {
-                TrackStore.Summary e = entries.get(i);
-                items[i] = e.name + "\n  " + fmt.format(new java.util.Date(e.modified))
-                        + " · " + String.format(java.util.Locale.US, "%.1f KB", e.size / 1024.0);
+                final TrackStore.Summary e = entries.get(i);
+                TextView tv = new TextView(this);
+                tv.setText(e.name + "\n" + fmt.format(new java.util.Date(e.modified))
+                        + " · " + String.format(java.util.Locale.US, "%.1f KB", e.size / 1024.0));
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                tv.setTextColor(Color.parseColor(isNightPref() ? "#E0E0E0" : "#212121"));
+                tv.setPadding(0, dp(9), 0, dp(9));
+                tv.setBackgroundColor(Color.TRANSPARENT);
+                tv.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { showRecordActions(e); }
+                });
+                box.addView(tv);
+                View line = new View(this);
+                line.setBackgroundColor(Color.parseColor(isNightPref() ? "#3A3A3A" : "#E0E0E0"));
+                line.setLayoutParams(new LinearLayout.LayoutParams(MATCH_PARENT, dp(1)));
+                box.addView(line);
             }
-            new AlertDialog.Builder(this)
-                    .setTitle("加载保存记录（点击加载后可继续记录）")
-                    .setItems(items, new DialogInterface.OnClickListener() {
-                        @Override public void onClick(DialogInterface dialog, int which) {
-                            try {
-                                TrackStore.Summary e = entries.get(which);
-                                String content = TrackStore.read(MainActivity.this, e.name);
-                                if (content == null) {
-                                    Toast.makeText(MainActivity.this, "读取失败：" + e.name, Toast.LENGTH_LONG).show();
-                                    return;
-                                }
-                                loadedData = GpshpData.parse(content);
-                                currentFileName = e.name;
-                                resetLiveStats();
-                                // 加载历史后自动居中并缩放到整条轨迹，避免红线在视野外看不到
-                                mapView.setTrack(loadedData, true);
-                                mapView.setAccount(loadedData.accountName, loadedData.accountId);
-                                mapView.setSaveNotice("已加载 " + e.name);
-                                tvStatus.setText("文件：" + e.source + "/" + e.name);
-                                updateStats();
-                                refreshTitleAccount();
-                                setTracking(tracking);
-                                RawLogger.write(MainActivity.this, "EVENT", "HISTORY_LOAD_OK|file=" + e.name
-                                        + "|points=" + loadedData.points.size());
-                                Toast.makeText(MainActivity.this, "加载完成，如果当天还在走动，点击「继续当天记录」即可接着记录", Toast.LENGTH_LONG).show();
-                            } catch (Throwable t) {
-                                RawLogger.error(MainActivity.this, "HISTORY_LOAD_FAILED", t);
-                                Toast.makeText(MainActivity.this, "加载失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
-                            }
-                        }
+            AlertDialog dlg = new AlertDialog.Builder(this)
+                    .setTitle("记录管理（点一条记录：加载 / 重命名 / 删除 / 分享）")
+                    .setView(sv)
+                    .setPositiveButton("备份全部", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int which) { showBackupDialog(); }
                     })
                     .setNegativeButton("关闭", null)
-                    .show();
+                    .create();
+            dlg.show();
         } catch (Throwable t) {
             RawLogger.error(this, "HISTORY_LIST_FAILED", t);
             Toast.makeText(this, "读取历史记录失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void showRecordActions(final TrackStore.Summary e) {
+        String content = TrackStore.read(this, e.name);
+        String stats = content == null ? "（读取失败）" : PublicSupport.recordStatsLine(GpshpData.parse(content));
+        final String[] actions = {"加载这条记录", "重命名", "删除", "分享摘要"};
+        new AlertDialog.Builder(this)
+                .setTitle(e.name)
+                .setMessage(stats)
+                .setItems(actions, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        if (which == 0) {
+                            loadRecord(e.name);
+                            Toast.makeText(MainActivity.this,
+                                    "加载完成，可继续记录或导出", Toast.LENGTH_SHORT).show();
+                        } else if (which == 1) {
+                            showRenameDialog(e);
+                        } else if (which == 2) {
+                            confirmDeleteRecord(e);
+                        } else {
+                            shareRecordSummary(e.name);
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void loadRecord(String fileName) {
+        try {
+            String content = TrackStore.read(this, fileName);
+            if (content == null) {
+                Toast.makeText(this, "读取失败：" + fileName, Toast.LENGTH_LONG).show();
+                return;
+            }
+            loadedData = GpshpData.parse(content);
+            currentFileName = fileName;
+            resetLiveStats();
+            mapView.setTrack(loadedData, true);
+            mapView.setAccount(loadedData.accountName, loadedData.accountId);
+            mapView.setSaveNotice("已加载 " + fileName);
+            tvStatus.setText("文件：" + TrackStore.locationDescription(this) + "/" + fileName);
+            updateStats();
+            refreshTitleAccount();
+            setTracking(tracking);
+            RawLogger.write(MainActivity.this, "EVENT", "HISTORY_LOAD_OK|file=" + fileName
+                    + "|points=" + loadedData.points.size());
+        } catch (Throwable t) {
+            RawLogger.error(this, "HISTORY_LOAD_FAILED", t);
+            Toast.makeText(this, "加载失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void showRenameDialog(final TrackStore.Summary e) {
+        final EditText et = new EditText(this);
+        String base = e.name.toLowerCase(java.util.Locale.ROOT).endsWith(".data")
+                ? e.name.substring(0, e.name.length() - 5) : e.name;
+        et.setText(base);
+        et.setHint("新名称（自动补 .data）");
+        et.setSelectAllOnFocus(true);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(10), dp(20), dp(4));
+        box.addView(et);
+        new AlertDialog.Builder(this)
+                .setTitle("重命名记录")
+                .setView(box)
+                .setPositiveButton("保存", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        String newName = PublicSupport.sanitizeDataFileName(
+                                et.getText().toString(), e.name);
+                        if (newName.equals(e.name)) return;
+                        if (TrackStore.read(MainActivity.this, newName) != null) {
+                            Toast.makeText(MainActivity.this, "已存在同名记录：" + newName,
+                                    Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        boolean ok = TrackStore.rename(MainActivity.this, e.name, newName);
+                        if (ok) {
+                            if (e.name.equals(currentFileName)) {
+                                currentFileName = newName;
+                                tvStatus.setText("文件：" + TrackStore.locationDescription(MainActivity.this)
+                                        + "/" + newName);
+                            }
+                            Toast.makeText(MainActivity.this, "已重命名为 " + newName,
+                                    Toast.LENGTH_LONG).show();
+                        } else {
+                            Toast.makeText(MainActivity.this, "重命名失败（请检查存储权限）",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void confirmDeleteRecord(final TrackStore.Summary e) {
+        new AlertDialog.Builder(this)
+                .setTitle("删除记录")
+                .setMessage("确定删除 " + e.name + "？删除后不可恢复，建议先「备份全部」。")
+                .setPositiveButton("删除", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        TrackStore.delete(MainActivity.this, e.name);
+                        boolean removedCurrent = e.name.equals(currentFileName);
+                        if (removedCurrent) {
+                            SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+                            loadedData = new GpshpData();
+                            loadedData.accountName = sp.getString("account_name", "GPSHP 用户");
+                            loadedData.accountId = sp.getString("account_id", "");
+                            currentFileName = "";
+                            resetLiveStats();
+                            mapView.clearTrack();
+                            mapView.setAccount(loadedData.accountName, loadedData.accountId);
+                            updateStats();
+                            refreshTitleAccount();
+                            setTracking(tracking);
+                        }
+                        RawLogger.write(MainActivity.this, "EVENT", "HISTORY_DELETE|file=" + e.name);
+                        Toast.makeText(MainActivity.this, "已删除 " + e.name, Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void shareRecordSummary(String fileName) {
+        String content = TrackStore.read(this, fileName);
+        if (content == null) {
+            Toast.makeText(this, "读取失败：" + fileName, Toast.LENGTH_LONG).show();
+            return;
+        }
+        shareText(PublicSupport.shareSummary(GpshpData.parse(content)));
+    }
+
+    private void shareText(String text) {
+        try {
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType("text/plain");
+            share.putExtra(Intent.EXTRA_TEXT, text);
+            startActivity(Intent.createChooser(share, "分享运动摘要"));
+        } catch (Throwable t) {
+            Toast.makeText(this, "无法调起系统分享：" + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void showShareDialog() {
+        if (loadedData.points.isEmpty() && !loadedData.hasJumpSession()) {
+            Toast.makeText(this, "暂无可分享的运动记录，请先记录或加载历史记录", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String[] items = {
+                "分享文字摘要（微信 / 朋友圈 / 短信）",
+                "导出活动图并分享（带底图 PNG，另存到 CAMM PhotoAddress）"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("分享本次运动")
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        if (which == 0) shareText(PublicSupport.shareSummary(loadedData));
+                        else exportActivityImage();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void showPermissionGuide() {
@@ -1462,7 +1755,375 @@ public class MainActivity extends Activity {
             StorageBackends.saveSafTree(this, uri);
             tvStatus.setText("存储位置：" + TrackStore.locationDescription(this));
             Toast.makeText(this, "已授权 GPSHP 目录", Toast.LENGTH_SHORT).show();
+        } else if (req == REQ_GPX_IMPORT && res == RESULT_OK && data != null && data.getData() != null) {
+            handleGpxImport(data.getData());
+        } else if (req == REQ_RESTORE_ZIP && res == RESULT_OK && data != null && data.getData() != null) {
+            handleRestoreZip(data.getData());
         }
+    }
+
+    // ===================== v1.9.0 面向大众：主题 / 简单模式 / 引导 / 保活自检 / 备份 / 导入 =====================
+
+    private boolean isNightPref() {
+        return getSharedPreferences(PREF, MODE_PRIVATE).getBoolean("night_mode", false);
+    }
+
+    /** 应用日间 / 夜间配色到主界面与地图（不改动记录逻辑）。 */
+    private void applyTheme() {
+        boolean night = isNightPref();
+        TileMapView.setNightMode(night);
+        if (rootLayout != null) {
+            rootLayout.setBackgroundColor(Color.parseColor(night ? "#121212" : "#F5F5F5"));
+        }
+        if (headerLayout != null) {
+            headerLayout.setBackgroundColor(Color.parseColor(night ? "#8E1B1B" : "#B71C1C"));
+        }
+        if (tvStats != null) {
+            tvStats.setBackgroundColor(Color.parseColor(night ? "#1E1E1E" : "#FFFFFF"));
+            tvStats.setTextColor(Color.parseColor(night ? "#E0E0E0" : "#212121"));
+        }
+        if (tvStatus != null) {
+            tvStatus.setBackgroundColor(Color.parseColor(night ? "#33291A" : "#FFF3E0"));
+            tvStatus.setTextColor(Color.parseColor(night ? "#FFB74D" : "#8D4E00"));
+        }
+        for (Button b : allButtons) {
+            if (b == btnMapMode) continue;
+            if (b == btnRecord) continue;
+            b.setBackgroundColor(Color.parseColor(night ? "#2C2C2C" : "#FFFFFF"));
+            b.setTextColor(Color.parseColor(night ? "#E0E0E0" : "#424242"));
+        }
+        if (btnRecord != null) {
+            btnRecord.setTextColor(Color.WHITE);
+            btnRecord.setBackgroundColor(Color.parseColor(tracking ? "#424242"
+                    : (night ? "#C62828" : "#E53935")));
+        }
+        if (btnMapMode != null) {
+            btnMapMode.setTextColor(Color.WHITE);
+            btnMapMode.setBackgroundColor(Color.parseColor("#CC212121"));
+        }
+        updatePauseButton();
+        if (mapView != null) mapView.invalidate();
+    }
+
+    /** 简单模式：隐藏高级按钮（账户 / 权限 / 存储 / 日志 / 诊断 / 传感器），放大主要字体。 */
+    private void applySimpleMode() {
+        boolean simple = getSharedPreferences(PREF, MODE_PRIVATE).getBoolean("simple_mode", false);
+        if (rowAdvancedAccount != null) rowAdvancedAccount.setVisibility(simple ? View.GONE : View.VISIBLE);
+        if (rowAdvancedTools != null) rowAdvancedTools.setVisibility(simple ? View.GONE : View.VISIBLE);
+        int sp = simple ? 15 : 13;
+        for (Button b : allButtons) {
+            if (b == btnMapMode) continue;
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        }
+        int rowH = dp(simple ? 52 : 44);
+        for (LinearLayout r : allRows) {
+            for (int i = 0; i < r.getChildCount(); i++) {
+                View v = r.getChildAt(i);
+                ViewGroup.LayoutParams lp = v.getLayoutParams();
+                if (lp != null) {
+                    lp.height = rowH;
+                    v.setLayoutParams(lp);
+                }
+            }
+        }
+        if (tvStats != null) tvStats.setTextSize(TypedValue.COMPLEX_UNIT_DIP, simple ? 16 : 14);
+        if (tvStatus != null) tvStatus.setTextSize(TypedValue.COMPLEX_UNIT_DIP, simple ? 14 : 12);
+        if (tvTitleAccount != null) tvTitleAccount.setTextSize(TypedValue.COMPLEX_UNIT_DIP, simple ? 14 : 13);
+        if (tracking || loadedData.hasSession() || !loadedData.points.isEmpty()) updateStats();
+    }
+
+    private void showOnboardingStep(final int step) {
+        if (step >= PublicSupport.ONBOARDING_STEPS) {
+            finishOnboarding();
+            return;
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle(PublicSupport.onboardingTitle(step))
+                .setMessage(PublicSupport.onboardingText(step))
+                .setCancelable(false);
+        final DialogInterface.OnClickListener skip = new DialogInterface.OnClickListener() {
+            @Override public void onClick(DialogInterface d, int which) { finishOnboarding(); }
+        };
+        if (step == 0) {
+            b.setPositiveButton("下一步", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int which) { showOnboardingStep(1); }
+            }).setNegativeButton("跳过", skip);
+        } else if (step == 1) {
+            b.setPositiveButton("下一步", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int which) { showOnboardingStep(2); }
+            }).setNeutralButton("申请定位权限", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int which) { ensurePermissions(); }
+            }).setNegativeButton("跳过", skip);
+        } else if (step == 2) {
+            b.setPositiveButton("下一步", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int which) { showOnboardingStep(3); }
+            }).setNeutralButton("去电池优化", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int which) { openBatteryWhitelist(); }
+            }).setNegativeButton("跳过", skip);
+        } else {
+            b.setPositiveButton("开始使用", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int which) { finishOnboarding(); }
+            }).setNeutralButton("后台保活设置", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int which) { openBatteryWhitelist(); }
+            });
+        }
+        b.show();
+    }
+
+    private void finishOnboarding() {
+        getSharedPreferences(PREF, MODE_PRIVATE).edit().putBoolean("onboarding_done", true).apply();
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+            @Override public void run() {
+                try { CalibrationDialog.showIfNeeded(MainActivity.this); }
+                catch (Throwable t) { RawLogger.error(MainActivity.this, "CALIB_PROMPT", t); }
+            }
+        }, 500L);
+    }
+
+    private void showPrivacyHelp() {
+        new AlertDialog.Builder(this)
+                .setTitle("新手引导与隐私说明")
+                .setMessage("GPSHP 是纯离线工具：不需要账号，不联网同步，不接广告或统计 SDK；轨迹与心率只保存在本机。\n\n"
+                        + "· 数据目录：" + TrackStore.locationDescription(this) + "\n"
+                        + "· 备份目录：" + BackupRestore.backupDirDescription(this) + "/\n"
+                        + "· 换机前请用「备份与恢复」导出 zip。\n\n"
+                        + "常见问题：\n"
+                        + "1. 锁屏后轨迹断了？点「后台保活自检」按厂商指引设置。\n"
+                        + "2. 想要大字 / 更简洁？打开「简单模式」。\n"
+                        + "3. 晚上刺眼？打开「夜间模式」。\n"
+                        + "4. 想发朋友圈？用「分享本次运动」。")
+                .setPositiveButton("重看新手引导", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) { showOnboardingStep(0); }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private boolean hasBgLocationPermission() {
+        return Build.VERSION.SDK_INT < 29
+                || checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                        == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** 后台保活自检：电池优化白名单、后台定位、通知权限 + 厂商路径提示。 */
+    private void checkKeepAlive(boolean manual) {
+        SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        final boolean batt = isBatteryWhitelisted();
+        final boolean bg = hasBgLocationPermission();
+        final boolean notif = Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        == PackageManager.PERMISSION_GRANTED;
+        boolean allGood = batt && bg && notif;
+        if (!manual) {
+            if (allGood) return;
+            long last = sp.getLong("keepalive_prompt_ms", 0L);
+            if (System.currentTimeMillis() - last < 7L * 86400000L) return;
+            sp.edit().putLong("keepalive_prompt_ms", System.currentTimeMillis()).apply();
+        }
+        String status = "电池优化白名单：" + (batt ? "已加入 ✓" : "未加入")
+                + "\n后台定位权限：" + (bg ? "始终允许 ✓" : "未授予")
+                + "\n通知权限：" + (notif ? "已允许 ✓" : "未允许");
+        String msg = (allGood ? "当前后台记录所需的设置都已就绪，锁屏记录一般不会被系统限制。\n\n"
+                : "后台记录可能被系统中断，建议按下面两步设置：\n\n")
+                + status + "\n\n" + PublicSupport.oemKeepAliveHint(Build.MANUFACTURER);
+        new AlertDialog.Builder(this)
+                .setTitle(manual ? "后台保活自检" : "后台记录检查")
+                .setMessage(msg)
+                .setPositiveButton("电池优化", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) { openBatteryWhitelist(); }
+                })
+                .setNeutralButton("后台定位", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) { openBackgroundLocation(); }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void showBackupDialog() {
+        int count = TrackStore.listSummaries(this).size();
+        String msg = "当前共有 " + count + " 条轨迹记录。\n"
+                + "备份内容：全部 .data 轨迹 + 应用设置（不含蓝牙认证密钥）。\n"
+                + "备份保存位置：" + BackupRestore.backupDirDescription(this) + "/\n\n"
+                + "换新手机时，把备份 zip 拷到新手机，再点「从备份文件恢复」选择它即可。";
+        String[] items = {"立即备份（生成 zip）", "从备份文件恢复（选择 .zip）"};
+        new AlertDialog.Builder(this)
+                .setTitle("备份与恢复（换机迁移）")
+                .setMessage(msg)
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        if (which == 0) doBackup();
+                        else pickRestoreFile();
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private void doBackup() {
+        Toast.makeText(this, "正在备份…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String path = null, err = null;
+                int records = 0;
+                try {
+                    byte[] zip = BackupRestore.buildBackupZip(MainActivity.this);
+                    records = TrackStore.listSummaries(MainActivity.this).size();
+                    path = BackupRestore.saveBackupPackage(MainActivity.this,
+                            PublicSupport.backupFileName(System.currentTimeMillis()), zip);
+                } catch (Throwable t) {
+                    err = t.getMessage() == null ? t.toString() : t.getMessage();
+                }
+                final String fPath = path, fErr = err;
+                final int fRecords = records;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (fErr != null || fPath == null) {
+                            RawLogger.error(MainActivity.this, "BACKUP_FAILED",
+                                    new Exception(String.valueOf(fErr)));
+                            Toast.makeText(MainActivity.this, "备份失败：" + fErr, Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        RawLogger.write(MainActivity.this, "EVENT",
+                                "BACKUP_OK|path=" + fPath + "|records=" + fRecords);
+                        tvStatus.setText("备份已保存：" + fPath);
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("备份完成")
+                                .setMessage("已备份 " + fRecords + " 条记录。\n位置：" + fPath
+                                        + "\n\n把该 zip 复制到新手机 → 更多功能 → 备份与恢复 → 从备份文件恢复。")
+                                .setPositiveButton("知道了", null)
+                                .show();
+                    }
+                });
+            }
+        }, "backup").start();
+    }
+
+    private void pickRestoreFile() {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            startActivityForResult(i, REQ_RESTORE_ZIP);
+        } catch (Throwable t) {
+            Toast.makeText(this, "当前系统不支持选择文件：" + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void handleRestoreZip(final Uri uri) {
+        Toast.makeText(this, "正在读取备份…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String msg = null, err = null;
+                InputStream in = null;
+                try {
+                    in = getContentResolver().openInputStream(uri);
+                    if (in == null) throw new IOException("无法打开备份文件");
+                    msg = BackupRestore.restoreFromStream(MainActivity.this, in);
+                } catch (Throwable t) {
+                    err = t.getMessage() == null ? t.toString() : t.getMessage();
+                } finally {
+                    if (in != null) try { in.close(); } catch (Throwable ignored) { }
+                }
+                final String fMsg = msg, fErr = err;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (fErr != null) {
+                            RawLogger.error(MainActivity.this, "RESTORE_FAILED", new Exception(String.valueOf(fErr)));
+                            Toast.makeText(MainActivity.this, "恢复失败：" + fErr, Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        RawLogger.write(MainActivity.this, "EVENT", "RESTORE_OK|" + fMsg);
+                        applyTheme();
+                        applySimpleMode();
+                        SharedPreferences spR = getSharedPreferences(PREF, MODE_PRIVATE);
+                        loadedData.accountName = spR.getString("account_name", "GPSHP 用户");
+                        loadedData.accountId = spR.getString("account_id", "");
+                        refreshTitleAccount();
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("恢复完成")
+                                .setMessage(fMsg + "\n\n设置已同步（夜间模式 / 简单模式等立即生效）；"
+                                        + "记录可在「历史记录」中查看。")
+                                .setPositiveButton("知道了", null)
+                                .show();
+                    }
+                });
+            }
+        }, "restore").start();
+    }
+
+    private void importGpx() {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            startActivityForResult(i, REQ_GPX_IMPORT);
+        } catch (Throwable t) {
+            Toast.makeText(this, "当前系统不支持选择文件：" + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void handleGpxImport(final Uri uri) {
+        Toast.makeText(this, "正在解析 GPX…", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String err = null, savedName = null;
+                int count = 0;
+                InputStream in = null;
+                try {
+                    in = getContentResolver().openInputStream(uri);
+                    if (in == null) throw new IOException("无法打开文件");
+                    String text = readTextLimited(in, 12 * 1024 * 1024);
+                    if (!GpxImporter.looksLikeGpx(text)) {
+                        throw new IOException("不是有效的 GPX 文件（缺少 <gpx> / <trkpt>）");
+                    }
+                    GpshpData d = GpxImporter.parse(text);
+                    count = d.points.size();
+                    if (count == 0) throw new IOException("GPX 里没有可用的轨迹点");
+                    String base = PublicSupport.importFileName(System.currentTimeMillis());
+                    String name = base;
+                    int n = 1;
+                    while (TrackStore.read(MainActivity.this, name) != null && n < 100) {
+                        name = base.replaceAll("\\.data$", "_" + n + ".data");
+                        n++;
+                    }
+                    TrackStore.save(MainActivity.this, name, d.serialize(), null);
+                    savedName = name;
+                } catch (Throwable t) {
+                    err = t.getMessage() == null ? t.toString() : t.getMessage();
+                } finally {
+                    if (in != null) try { in.close(); } catch (Throwable ignored) { }
+                }
+                final String fErr = err, fName = savedName;
+                final int fCount = count;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (fErr != null || fName == null) {
+                            RawLogger.error(MainActivity.this, "GPX_IMPORT_FAILED",
+                                    new Exception(String.valueOf(fErr)));
+                            Toast.makeText(MainActivity.this, "导入失败：" + fErr, Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        RawLogger.write(MainActivity.this, "EVENT",
+                                "GPX_IMPORT_OK|file=" + fName + "|points=" + fCount);
+                        loadRecord(fName);
+                        Toast.makeText(MainActivity.this, "已导入 " + fCount
+                                + " 个轨迹点，保存为 " + fName, Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        }, "gpx-import").start();
+    }
+
+    private static String readTextLimited(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int total = 0, n;
+        while ((n = in.read(buf)) > 0) {
+            total += n;
+            if (total > maxBytes) throw new IOException("文件过大（超过 " + (maxBytes / 1024 / 1024) + " MB）");
+            bos.write(buf, 0, n);
+        }
+        return new String(bos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
     }
 
     @Override protected void onResume() {
@@ -1496,33 +2157,63 @@ public class MainActivity extends Activity {
     }
 
     private void showMoreDialog() {
+        final SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        final boolean night = sp.getBoolean("night_mode", false);
+        final boolean simple = sp.getBoolean("simple_mode", false);
         final String[] items = {
                 "导出轨迹（GPX / KML / CSV）",
+                "导入 GPX 轨迹（其他 App 导出的 .gpx）",
+                "分享本次运动（文字摘要 / 活动图）",
+                "备份与恢复（换机迁移）",
                 "预缓存" + TileMapView.mapModeName() + "瓦片（周边全部缩放级别）",
                 "存储管理（日志 / 瓦片 / 活动图）",
+                "后台保活自检（电池优化 / 后台定位）",
                 "记录设置（低功耗 / 自动分段 / 权限引导）",
+                (night ? "夜间模式：已开启（点击关闭）" : "夜间模式：已关闭（点击开启）"),
+                (simple ? "简单模式（大字）：已开启（点击关闭）" : "简单模式（大字）：已关闭（点击开启）"),
                 (mapView.isSpeedColorMode() ? "速度着色：已开启（点击关闭）" : "速度着色：已关闭（点击开启）"),
                 "切换底图：街道地图 / 卫星影像（当前：" + TileMapView.mapModeName() + "）",
-                "心率设备（BLE 手环 / 手表 / 心率带）"
+                "心率设备（BLE 手环 / 手表 / 心率带）",
+                "新手引导与隐私说明"
         };
         new AlertDialog.Builder(this)
                 .setTitle("更多功能")
                 .setItems(items, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) {
-                        if (which == 0) showExportDialog();
-                        else if (which == 1) startPrecache();
-                        else if (which == 2) showStorageManager();
-                        else if (which == 3) showRecordSettings();
-                        else if (which == 4) {
-                            boolean on = !mapView.isSpeedColorMode();
-                            mapView.setSpeedColorMode(on);
-                            Toast.makeText(MainActivity.this, on
-                                    ? "速度着色：蓝=慢 · 绿=步行 · 橙=快 · 红=很快"
-                                    : "已恢复红线轨迹", Toast.LENGTH_LONG).show();
-                        } else if (which == 5) {
-                            toggleMapMode();
-                        } else if (which == 6) {
-                            showHrDeviceDialog();
+                        switch (which) {
+                            case 0: showExportDialog(); break;
+                            case 1: importGpx(); break;
+                            case 2: showShareDialog(); break;
+                            case 3: showBackupDialog(); break;
+                            case 4: startPrecache(); break;
+                            case 5: showStorageManager(); break;
+                            case 6: checkKeepAlive(true); break;
+                            case 7: showRecordSettings(); break;
+                            case 8:
+                                sp.edit().putBoolean("night_mode", !night).apply();
+                                applyTheme();
+                                Toast.makeText(MainActivity.this,
+                                        !night ? "夜间模式已开启" : "夜间模式已关闭", Toast.LENGTH_SHORT).show();
+                                break;
+                            case 9:
+                                sp.edit().putBoolean("simple_mode", !simple).apply();
+                                applySimpleMode();
+                                Toast.makeText(MainActivity.this, !simple
+                                        ? "简单模式已开启（隐藏高级按钮、放大字体）" : "简单模式已关闭",
+                                        Toast.LENGTH_LONG).show();
+                                break;
+                            case 10: {
+                                boolean on = !mapView.isSpeedColorMode();
+                                mapView.setSpeedColorMode(on);
+                                Toast.makeText(MainActivity.this, on
+                                        ? "速度着色：蓝=慢 · 绿=步行 · 橙=快 · 红=很快"
+                                        : "已恢复红线轨迹", Toast.LENGTH_LONG).show();
+                                break;
+                            }
+                            case 11: toggleMapMode(); break;
+                            case 12: showHrDeviceDialog(); break;
+                            case 13: showPrivacyHelp(); break;
+                            default: break;
                         }
                     }
                 })
@@ -2425,6 +3116,7 @@ public class MainActivity extends Activity {
         replayHandler.removeCallbacks(replayTick);
         precacheHandler.removeCallbacks(precacheTick);
         autoTileHandler.removeCallbacks(autoTileTick);
+        gpsWatchHandler.removeCallbacksAndMessages(null);
         if (previewSensors != null) previewSensors.stop();
         previewSensors = null;
         if (scanClient != null) {

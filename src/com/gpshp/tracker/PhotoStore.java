@@ -159,12 +159,20 @@ public class PhotoStore {
 
     /** 通过系统分享面板分享已导出的活动图（需要 lastSavedUri 非空）。 */
     public static boolean shareLast(Context ctx) {
+        return shareLast(ctx, null);
+    }
+
+    /** v1.9.0 分享活动图并附带文字摘要（extraText 为空时只分享图片）。 */
+    public static boolean shareLast(Context ctx, String extraText) {
         Uri uri = lastSavedUri;
         if (uri == null) return false;
         try {
             Intent share = new Intent(Intent.ACTION_SEND);
             share.setType("image/png");
             share.putExtra(Intent.EXTRA_STREAM, uri);
+            if (extraText != null && extraText.length() > 0) {
+                share.putExtra(Intent.EXTRA_TEXT, extraText);
+            }
             share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             ctx.startActivity(Intent.createChooser(share, "分享活动图"));
             return true;

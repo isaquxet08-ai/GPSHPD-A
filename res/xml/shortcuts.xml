@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="start_record"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_start_short"
+        android:shortcutLongLabel="@string/shortcut_start_long">
+        <intent
+            android:action="com.gpshp.tracker.action.START_RECORD"
+            android:targetPackage="com.gpshp.tracker"
+            android:targetClass="com.gpshp.tracker.MainActivity" />
+    </shortcut>
+</shortcuts>
