@@ -59,6 +59,12 @@ public class TileMapView extends View {
     private static final Paint LINE_PAINT = strokePaint(RED, 9f);
     private static final Paint DOT_PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
     private static final Paint ARROW_PAINT = colorPaint(Color.parseColor("#1E88E5"));
+    // v1.7.2 绑定手环/手表的黄色示意箭头（RSSI 距离示意，非真实方位）
+    private static final Paint COMPANION_ARROW_PAINT = colorPaint(Color.parseColor("#FFD54F"));
+    private static final Paint COMPANION_ARROW_OUTLINE = strokePaint(Color.parseColor("#7A4F00"), 3f);
+    private static final Paint COMPANION_LABEL_BG = colorPaint(Color.parseColor("#DD1F1A12"));
+    private static final Paint COMPANION_LABEL_TITLE = textPaint(Color.parseColor("#FFE082"), 30f, true);
+    private static final Paint COMPANION_LABEL_SUB = textPaint(Color.parseColor("#FFF3CD"), 24f, false);
     private static final Paint GRID_PAINT = strokePaint(Color.parseColor("#D5DDE4"), 1f);
     private static final Paint GRID_TEXT_PAINT = textPaint(Color.parseColor("#9AA7B2"), 18f, false);
     private static final Paint OVERLAY_BG = colorPaint(Color.parseColor("#B8212121"));
@@ -115,6 +121,11 @@ public class TileMapView extends View {
 
     private List<TrackPoint> points = new ArrayList<>();
     private TrackPoint currentLocation;
+    // v1.7.2 心率设备（手环/手表）RSSI 距离示意状态：仅连接成功且收到心率广播时显示
+    private boolean companionConnected = false;
+    private String companionName = "";
+    private double companionDistM = -1;
+    private String companionRange = "";
     private float bearing = 0f;
     private double centerLat = 39.9042;
     private double centerLon = 116.4074;
@@ -151,6 +162,7 @@ public class TileMapView extends View {
     /** fit=true 时（加载历史记录）自动居中并缩放，确保整条红线一定出现在视野内。 */
     public void setTrack(GpshpData data, boolean fit) {
         points.clear();
+        if (fit) clearHrCompanionInternal();
         if (data != null && data.points != null) points.addAll(data.points);
         cachedPathZoom = -1;
         cachedPathSize = -1;
@@ -203,6 +215,7 @@ public class TileMapView extends View {
 
     public void clearTrack() {
         points.clear();
+        clearHrCompanionInternal();
         cachedPathZoom = -1;
         cachedPathSize = -1;
         cachedLastLat = Double.NaN;
@@ -216,6 +229,40 @@ public class TileMapView extends View {
         this.accountName = name == null || name.length() == 0 ? "GPSHP 用户" : name;
         this.accountId = id == null ? "" : id;
         invalidate();
+    }
+
+    /**
+     * 设置绑定的 BLE 心率设备（手环/手表）在地图上的黄色示意箭头。
+     * 距离仅按蓝牙 RSSI 粗估，BLE 没有方向能力：箭头只表示“设备在附近的大致距离”，不代表方位。
+     * 传入 connected=false 或调用 clearHrCompanion() 隐藏。
+     */
+    public void setHrCompanion(String name, double distM, String range) {
+        boolean changed = !companionConnected
+                || !eq(companionName, name)
+                || Math.abs(companionDistM - distM) > 0.01
+                || !eq(companionRange, range);
+        companionConnected = true;
+        companionName = name == null ? "" : name;
+        companionDistM = distM;
+        companionRange = range == null ? "" : range;
+        if (changed) invalidate();
+    }
+
+    public void clearHrCompanion() {
+        boolean had = companionConnected;
+        clearHrCompanionInternal();
+        if (had) invalidate();
+    }
+
+    private void clearHrCompanionInternal() {
+        companionConnected = false;
+        companionName = "";
+        companionDistM = -1;
+        companionRange = "";
+    }
+
+    private static boolean eq(String a, String b) {
+        return a == null ? b == null : a.equals(b);
     }
 
     public void setSatellites(int gps, int beidou, String provider) {
@@ -400,6 +447,66 @@ public class TileMapView extends View {
                 System.currentTimeMillis() < noticeUntil ? saveNotice : "",
                 highlightInfo && System.currentTimeMillis() < noticeUntil,
                 worldPath, pathBaseX, pathBaseY, speedColorMode);
+        // v1.7.2 绑定设备的黄色箭头（仅实时屏幕显示，不进入活动图导出）
+        if (companionConnected && currentLocation != null) {
+            drawHrCompanion(canvas, w, h, worldX(centerLon, zoom), worldY(centerLat, zoom));
+        }
+    }
+
+    /** 绘制绑定手环/手表的黄色示意箭头与距离标签（固定偏移，非真实方位）。 */
+    private void drawHrCompanion(Canvas canvas, int w, int h, double cwx, double cwy) {
+        PointF s = toScreen(currentLocation.lat, currentLocation.lon, w, h, zoom, cwx, cwy);
+        if (s.x < -80 || s.x > w + 80 || s.y < -80 || s.y > h + 80) return;
+        float u = Math.max(1f, getResources().getDisplayMetrics().density);
+        double dist = companionDistM > 0 ? companionDistM : 0;
+        // 视觉偏移随估算距离略增：只是示意“在附近”，绝非方位角（BLE 无法测向）
+        float offDp = 26f + (float) Math.min(46f, dist * 3.5f);
+        float dx = s.x + offDp * u * 0.72f;
+        float dy = s.y - offDp * u * 0.72f;
+        float edge = 46f * u;
+        dx = Math.max(edge, Math.min(w - edge, dx));
+        dy = Math.max(edge, Math.min(h - edge, dy));
+
+        // 黄色箭头：固定朝上
+        canvas.save();
+        canvas.translate(dx, dy);
+        Path tri = new Path();
+        tri.moveTo(0, -14f * u);
+        tri.lineTo(9f * u, 10f * u);
+        tri.lineTo(0, 5f * u);
+        tri.lineTo(-9f * u, 10f * u);
+        tri.close();
+        COMPANION_ARROW_OUTLINE.setStrokeWidth(2.5f * u);
+        canvas.drawPath(tri, COMPANION_ARROW_OUTLINE);
+        canvas.drawPath(tri, COMPANION_ARROW_PAINT);
+        canvas.restore();
+
+        // 标签：设备名 + 距离区间 + 明确标注“非方位”
+        String rawName = companionName == null ? "" : companionName.trim();
+        if (rawName.isEmpty() || BleHrClient.UNNAMED_DEVICE.equals(rawName)) rawName = "手环/手表";
+        if (rawName.length() > 12) rawName = rawName.substring(0, 11) + "…";
+        String range = companionRange == null || companionRange.isEmpty() ? "距离估算中" : companionRange;
+        String line1 = rawName + " · " + range;
+        String line2 = "蓝牙距离示意 · 非方位";
+        COMPANION_LABEL_TITLE.setTextSize(11f * u);
+        COMPANION_LABEL_SUB.setTextSize(9f * u);
+        float pad = 7f * u, gap = 4f * u, lineH = 14f * u;
+        float w1 = COMPANION_LABEL_TITLE.measureText(line1);
+        float w2 = COMPANION_LABEL_SUB.measureText(line2);
+        float boxW = Math.max(w1, w2) + pad * 2f;
+        float boxH = pad * 2f + lineH + gap + lineH;
+        float bx = dx + 15f * u;
+        if (bx + boxW > w - 8f * u) bx = dx - 15f * u - boxW;
+        if (bx < 8f * u) bx = 8f * u;
+        float by = dy - boxH / 2f;
+        if (by < 8f * u) by = 8f * u;
+        if (by + boxH > h - 8f * u) by = h - 8f * u - boxH;
+        RectF box = new RectF(bx, by, bx + boxW, by + boxH);
+        canvas.drawRoundRect(box, 6f * u, 6f * u, COMPANION_LABEL_BG);
+        COMPANION_ARROW_OUTLINE.setStrokeWidth(1.2f * u);
+        canvas.drawRoundRect(box, 6f * u, 6f * u, COMPANION_ARROW_OUTLINE);
+        canvas.drawText(line1, bx + pad, by + pad + 11f * u, COMPANION_LABEL_TITLE);
+        canvas.drawText(line2, bx + pad, by + pad + lineH + gap + 9.5f * u, COMPANION_LABEL_SUB);
     }
 
     /** 共用的地图渲染：屏幕视图与 PNG 活动图导出都使用此逻辑。 */

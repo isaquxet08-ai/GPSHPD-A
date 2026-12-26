@@ -34,6 +34,8 @@ public class BleHrClient {
         /** state 为可读状态文本；connected 表示已拿到心率服务连接。 */
         void onState(String state, boolean connected);
         void onHeartRate(int bpm);
+        /** v1.7.2 已连接后的蓝牙信号强度（RSSI，dBm），用于地图上的距离示意（非方位）。 */
+        void onRssi(int rssi);
     }
 
     /** 扫描不到广播名时使用的占位名（不代表已绑定）。 */
@@ -59,6 +61,16 @@ public class BleHrClient {
     private boolean connected = false;
     private boolean manualClose = false;
     private int retryCount = 0;
+    // v1.7.2 连接后轮询 RSSI 做距离估算（仅作大致距离，无方向信息）
+    private int lastRssi = 0;
+    private static final long RSSI_POLL_MS = 2500L;
+    private final Runnable rssiPollRunnable = new Runnable() {
+        @Override public void run() {
+            if (!wantConnected || !connected || gatt == null) return;
+            try { gatt.readRemoteRssi(); } catch (Throwable ignored) { }
+            main.postDelayed(this, RSSI_POLL_MS);
+        }
+    };
 
     public BleHrClient(Context ctx) {
         this.ctx = ctx.getApplicationContext();
@@ -221,11 +233,22 @@ public class BleHrClient {
     }
 
     private void closeGatt() {
+        stopRssiPolling();
+        lastRssi = 0;
         try { closeGattInternal(); } catch (Throwable ignored) { }
         if (gatt != null) {
             try { gatt.close(); } catch (Throwable ignored) { }
             gatt = null;
         }
+    }
+
+    private void startRssiPolling() {
+        main.removeCallbacks(rssiPollRunnable);
+        main.post(rssiPollRunnable);
+    }
+
+    private void stopRssiPolling() {
+        main.removeCallbacks(rssiPollRunnable);
     }
 
     private void closeGattInternal() {
@@ -257,6 +280,8 @@ public class BleHrClient {
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                         boolean wasConnected = connected;
                         connected = false;
+                        stopRssiPolling();
+                        lastRssi = 0;
                         if (manualClose || !wantConnected) {
                             notifyState("已断开", false);
                         } else {
@@ -296,6 +321,7 @@ public class BleHrClient {
                         }
                         connected = true;
                         retryCount = 0;
+                        startRssiPolling();
                         notifyState("已连接 " + (targetName.isEmpty() ? targetAddress : targetName) + "（等待心率）", true);
                     } catch (Throwable t) {
                         notifyState("订阅心率失败：" + t.getMessage(), false);
@@ -318,6 +344,18 @@ public class BleHrClient {
                         ? "已订阅心率实时通知" : "订阅心率通知失败（" + status + "）", status == BluetoothGatt.GATT_SUCCESS && connected);
             }
         }
+
+        @Override public void onReadRemoteRssi(final BluetoothGatt g, final int rssi, final int status) {
+            main.post(new Runnable() {
+                @Override public void run() {
+                    if (g != gatt) return;
+                    if (status == BluetoothGatt.GATT_SUCCESS && isValidRssi(rssi)) {
+                        lastRssi = lastRssi == 0 ? rssi : (int) Math.round(lastRssi * 0.6 + rssi * 0.4);
+                        if (listener != null && connected) listener.onRssi(lastRssi);
+                    }
+                }
+            });
+        }
     };
 
     private void deliverHeartRate(final int bpm) {
@@ -325,6 +363,42 @@ public class BleHrClient {
         main.post(new Runnable() {
             @Override public void run() { if (listener != null) listener.onHeartRate(bpm); }
         });
+    }
+
+    // ---------------- v1.7.2 RSSI → 距离估算（仅距离示意，BLE 无方向） ----------------
+
+    /** 1 米处参考信号强度（dBm）。 */
+    public static final int RSSI_AT_1M = -59;
+    /** 路径损耗指数：自由空间约 2.0，室内 / 人体遮挡会更大，这里只按 2.0 做粗略估算。 */
+    public static final double RSSI_PATH_LOSS_N = 2.0;
+
+    public static boolean isValidRssi(int rssi) {
+        return rssi < 0 && rssi >= -127;
+    }
+
+    /**
+     * 按对数距离路径损耗模型估算距离（米）。RSSI 波动 ±6 dB 即距离约差一倍，
+     * 结果只适合在界面上显示「约 X 米」的大致范围，不能当作精确测距或方位。
+     * 无效值返回 -1；结果钳制在 0.2–50 m。
+     */
+    public static double estimateDistanceMeters(int rssi) {
+        if (!isValidRssi(rssi)) return -1;
+        double d = Math.pow(10.0, (RSSI_AT_1M - rssi) / (10.0 * RSSI_PATH_LOSS_N));
+        if (d < 0.2) d = 0.2;
+        if (d > 50.0) d = 50.0;
+        return d;
+    }
+
+    /** 距离区间文案（比单点估算更贴近 BLE 的不确定性）；无效 RSSI 返回「距离估算中」。 */
+    public static String distanceRangeLabel(int rssi) {
+        if (!isValidRssi(rssi)) return "距离估算中";
+        if (rssi >= -53) return "贴身（<0.5 米）";
+        if (rssi >= -62) return "约 0.5–1.5 米";
+        if (rssi >= -68) return "约 1.5–3 米";
+        if (rssi >= -74) return "约 3–6 米";
+        if (rssi >= -80) return "约 6–12 米";
+        if (rssi >= -86) return "约 12–25 米";
+        return "25 米以上（信号弱）";
     }
 
     /** 解析 0x2A37 心率测量值：flags bit0=1 为 uint16，否则 uint8。 */

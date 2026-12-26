@@ -50,6 +50,8 @@ public class TrackService extends Service {
     public static final String ACTION_HR_RECONNECT = "com.gpshp.tracker.HR_RECONNECT";
     /** v1.7.1 跳绳等传感器驱动的运动指标刷新（无 GNSS 点时也更新界面）。 */
     public static final String ACTION_WORKOUT_TICK = "com.gpshp.tracker.WORKOUT_TICK";
+    /** v1.7.2 绑定心率设备连接状态 + RSSI 距离示意（地图黄色箭头）。 */
+    public static final String ACTION_HR_INFO = "com.gpshp.tracker.HR_INFO";
     public static final String EXTRA_POINTS = "points";
     public static final String EXTRA_FILE = "file";
     public static final String EXTRA_PATH = "path";
@@ -847,6 +849,8 @@ public class TrackService extends Service {
             @Override public void onScanResult(String address, String n, int rssi) { }
             @Override public void onState(String state, boolean connected) {
                 RawLogger.write(TrackService.this, "EVENT", "BLE_HR_STATE|state=" + state + "|connected=" + connected);
+                // 连接状态变化立即通知地图：已连接显示黄色箭头（等待首个 RSSI），断开则隐藏
+                sendHrInfo(connected, name, addr, 0);
                 if (connected || (state != null && (state.contains("未开启") || state.contains("没有")
                         || state.contains("权限") || state.contains("已断开")))) {
                     broadcastStatus("心率设备：" + state);
@@ -861,18 +865,42 @@ public class TrackService extends Service {
                     if (bpm > maxHrSeen) maxHrSeen = bpm;
                 }
             }
+            @Override public void onRssi(int rssi) {
+                // 距离示意：RSSI 变化时刷新地图黄色箭头位置/文案（仅大致距离，不代表方位）
+                sendHrInfo(true, name, addr, rssi);
+            }
         });
         hrClient.connect(addr, name);
         RawLogger.write(this, "EVENT", "BLE_HR_CONNECT_TRY|name=" + name + "|address=" + addr);
     }
 
+    /** 把绑定心率设备的连接状态、RSSI、估算距离广播给界面（地图黄色箭头用）。 */
+    private void sendHrInfo(boolean connected, String name, String address, int rssi) {
+        try {
+            Intent b = new Intent(ACTION_HR_INFO);
+            b.putExtra("connected", connected);
+            b.putExtra("name", name == null ? "" : name);
+            b.putExtra("address", address == null ? "" : address);
+            b.putExtra("rssi", connected ? rssi : 0);
+            b.putExtra("distM", connected ? BleHrClient.estimateDistanceMeters(rssi) : -1);
+            b.putExtra("range", connected ? BleHrClient.distanceRangeLabel(rssi) : "");
+            b.setPackage(getPackageName());
+            sendBroadcast(b);
+        } catch (Throwable t) {
+            RawLogger.error(this, "BROADCAST_HR_INFO_FAILED", t);
+        }
+    }
+
     private void stopHrClient() {
+        boolean had = hrClient != null;
         if (hrClient != null) {
             try { hrClient.disconnect(); } catch (Throwable ignored) { }
             hrClient = null;
         }
         currentHr = 0;
         lastHrMs = 0;
+        // 暂停 / 停止 / 解绑后清除地图上的黄色手环箭头
+        if (had || running) sendHrInfo(false, "", "", 0);
     }
 
     /** 步频：优先计步传感器（3 秒窗口增量换算 spm），无计步器按速度与步幅估算；骑行不计步频。 */

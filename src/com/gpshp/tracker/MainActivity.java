@@ -287,6 +287,16 @@ public class MainActivity extends Activity {
                 if (lastJumps >= 0) loadedData.jumps = lastJumps;
                 if (lastMovingS >= 0) loadedData.movingSeconds = lastMovingS;
                 updateStats();
+            } else if (TrackService.ACTION_HR_INFO.equals(action)) {
+                // 绑定的手环/手表连接成功：地图显示黄色箭头（RSSI 距离示意，非方位）；断开则隐藏
+                boolean conn = intent.getBooleanExtra("connected", false);
+                if (conn) {
+                    mapView.setHrCompanion(intent.getStringExtra("name"),
+                            intent.getDoubleExtra("distM", -1),
+                            intent.getStringExtra("range"));
+                } else {
+                    mapView.clearHrCompanion();
+                }
             }
         }
     };
@@ -507,6 +517,7 @@ public class MainActivity extends Activity {
         filter.addAction(TrackService.ACTION_SEGMENT);
         filter.addAction(TrackService.ACTION_LAP_DONE);
         filter.addAction(TrackService.ACTION_WORKOUT_TICK);
+        filter.addAction(TrackService.ACTION_HR_INFO);
         registerReceiver(receiver, filter);
         tracking = isServiceRunning();
         setTracking(tracking);
@@ -2052,6 +2063,7 @@ public class MainActivity extends Activity {
         boolean had = BleHrClient.isValidAddress(addr);
         sp.edit().remove("hr_device_address").remove("hr_device_name").apply();
         if (bindingText != null) updateHrBindingText(bindingText);
+        if (mapView != null) mapView.clearHrCompanion();
         if (had) {
             RawLogger.write(this, "EVENT", "BLE_HR_UNBOUND|address=" + addr);
             if (tracking) {
@@ -2072,6 +2084,7 @@ public class MainActivity extends Activity {
                 .putString("hr_device_address", addr)
                 .putString("hr_device_name", n).apply();
         if (bindingText != null) updateHrBindingText(bindingText);
+        if (mapView != null) mapView.clearHrCompanion();
         RawLogger.write(this, "EVENT", "BLE_HR_BOUND|name=" + n + "|address=" + addr);
         Toast.makeText(this, "已绑定 " + (n.isEmpty() || BleHrClient.UNNAMED_DEVICE.equals(n) ? addr : n)
                 + "，开始运动后自动连接", Toast.LENGTH_LONG).show();
@@ -2165,6 +2178,7 @@ public class MainActivity extends Activity {
                 if (!TextUtils.isEmpty(state)) tvStatus.setText("心率设备：" + state);
             }
             @Override public void onHeartRate(int bpm) { }
+            @Override public void onRssi(int rssi) { }
         });
         final AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle("扫描心率设备 · " + hrBindingSummary() + "（点选后需确认）")
