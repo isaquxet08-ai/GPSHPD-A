@@ -707,3 +707,9 @@ APK 使用本地生成的调试密钥（gpshp-debug.jks）签名，可直接安�
 - 新增源码：IGpshpExtension.java（插件接口）、GpshpHost.java（门面接口）、ExtApproval.java（双层批准开关 + 警告判定 + 联动同步）、ExtGrant.java（授权编码 / 解析 / 指纹 / 元数据）、ExtLoader.java（DexClassLoader 加载 + 扫描 + 魔数校验）、ExtWarnDialog.java（风险警告弹窗，不可取消）；修改 Experimental.java（新增 ID_EXT 模块）、MainActivity.java（BETA 面板扩展区块 / 开关 / 管理入口 / 联动同步）；AndroidManifest.xml 版本 37 / 1.9.11；共 40 个 Java 文件，无新增权限、无新增第三方库（DexClassLoader / DexFile 是 Android 系统类）、无新增资源。
 - 测试：新增 TestV1911（95 项：ExtApproval needWarn 五种组合 + 开关键 + 警告文案、ExtGrant encode/parse 六种非法 + grantUsable 指纹一致 / 大小写 / null / empty + fingerprint 稳定、ExtLoader idFromFileName 合法 / 非法 / 大写折叠 / 连字符 / 数字开头 + hasDexMagic 正确 / 错误 / 短 / null + 魔数上限、Experimental ID_EXT 模块、IGpshpExtension / GpshpHost 接口签名 + 门面无 Context 参数、ExtLoader 源码门禁、ExtGrant 源码、ExtWarnDialog 不可取消、MainActivity UI 按钮 / toggle / refresh / sync / 红色标题、Experimental 源码、Manifest 版本）；TestV200 等旧测试版本断言更新后，V182–V200 全部通过。
 - 体积：APK 242,629 字节（约 237 KB），versionCode 37 / 1.9.11，40 个 Java 文件，原调试签名不变，可覆盖安装。
+
+三十六、v1.9.12（BETA 面板滚动修复）
+- 问题：v1.9.6 起持续往「实验性功能」底部浮层面板追加内容（插件系统开关、JSON 插件入口、BETA 目录行、受控面板入口、v1.9.11 扩展插件区块 + 两个新开关 + 警告触发），面板根容器是 LinearLayout 直接 addView 到 FrameLayout（gravity BOTTOM + WRAP_CONTENT），内容超长时顶部被屏幕裁掉、无法滚动，底部开关与按钮摸不到。
+- 修复：把面板根 LinearLayout 包进 ScrollView；ScrollView 高度限制为屏幕高度 − 140dp（顶部留给地图），gravity BOTTOM 保持底部浮层视觉；setFillViewport(true) 让短内容时也撑满 ScrollView 区域、避免空白；隐藏竖向滚动条保持视觉干净；nearbyPanel 类型从 LinearLayout 改为 ViewGroup（兼容 ScrollView，setVisibility / removeView 等调用不变）。
+- 兼容性：内层已有一个固定 84dp 的 ScrollView（周围设备列表），嵌套滚动场景下内层滚到头后事件传给外层，不影响使用。
+- 体积：APK 242,629 字节（约 237 KB），versionCode 38 / 1.9.12，40 个 Java 文件，原调试签名不变，可覆盖安装。

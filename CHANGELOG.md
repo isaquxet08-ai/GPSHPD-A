@@ -1,5 +1,10 @@
 # 版本记录
 
+## v1.9.12
+
+- **修复 BETA 面板内容过长无法滚动**：v1.9.6 起持续往「实验性功能」底部浮层面板追加内容，面板根 LinearLayout 直接 addView 到 FrameLayout（gravity BOTTOM + WRAP_CONTENT），内容超长时顶部被屏幕裁掉、底部开关摸不到。本次把面板根 LinearLayout 包进 ScrollView，高度限制为屏幕高度 − 140dp（顶部留地图），setFillViewport(true)，隐藏滚动条；`nearbyPanel` 类型从 `LinearLayout` 改为 `ViewGroup` 兼容 ScrollView。
+- 体积：APK 242,629 字节（约 237 KB），versionCode 38 / 1.9.12，40 个 Java 文件，纯 UI 容器调整，不动逻辑。
+
 ## v1.9.11
 
 - **新增 DEX 扩展插件（可执行任意代码，BETA，门槛最高，风险自负）**：v1.9.4 起 JSON 声明式插件只能看宿主已有数据 / 受控戳动作，插件带不来新内容、新逻辑。本次引入 `.dex` 字节码扩展插件，让插件能执行任意 Java 代码，获得真正的扩展能力。

@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
     private FrameLayout rootHost;
     private LinearLayout rowExperimental;
     private Button btnExperimental;
-    private LinearLayout nearbyPanel;
+    private ViewGroup nearbyPanel;
     private TextView tvNearbyIntro, tvNearbyMy, tvNearbyStatus, tvNearbyTitle, tvNearbyPeers;
     private Button btnNearbyToggle, btnNearbyRadius;
     // v1.9.3 实验性功能 · 插件系统（默认关闭；关闭时网关组件禁用，API 完全不可用）
@@ -2319,7 +2319,6 @@ public class MainActivity extends Activity {
     private void buildNearbyPanel() {
         final boolean night = isNightPref();
         LinearLayout box = new LinearLayout(this);
-        nearbyPanel = box;
         box.setOrientation(LinearLayout.VERTICAL);
         box.setBackgroundColor(Color.parseColor(night ? "#1E1E1E" : "#F7F7F7"));
         box.setPadding(dp(12), dp(8), dp(12), dp(10));
@@ -2529,9 +2528,18 @@ public class MainActivity extends Activity {
                 return insets;
             }
         });
-        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+        // v1.9.12 BETA 面板内容过长，包进 ScrollView 让底部可上下滚动；
+        // 限制最大高度为屏幕高度 - 140dp（顶部留给地图），gravity BOTTOM 保持底部浮层视觉。
+        int maxH = (int) getResources().getDisplayMetrics().heightPixels - dp(140);
+        if (maxH < dp(200)) maxH = dp(200); // 兜底，避免极小屏为负
+        ScrollView betaSc = new ScrollView(this);
+        betaSc.addView(box, new ScrollView.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        betaSc.setFillViewport(true);
+        betaSc.setVerticalScrollBarEnabled(false);
+        nearbyPanel = betaSc;
+        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(MATCH_PARENT, maxH);
         flp.gravity = Gravity.BOTTOM;
-        rootHost.addView(box, flp);
+        rootHost.addView(betaSc, flp);
     }
 
     private void hideNearbyPanel() {
