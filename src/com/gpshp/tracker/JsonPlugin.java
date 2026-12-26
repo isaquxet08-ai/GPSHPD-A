@@ -19,10 +19,15 @@ import java.util.Map;
  *
  * 定位：
  *  · 插件文件是纯 JSON 文本（第一个非空字符必须是 {），不加载任何代码 / dex / 脚本；
- *  · 支持两种类型：
+ *  · 支持三种类型：
  *      - type = "debug"：打开内置的 {@link DebugToolActivity}（Activity 可移动窗口，
  *        显示底层全部采集信息：GNSS / 记录 / 全部传感器 / 系统 / 插件 / 原样日志）；
  *      - type = "overlay"：由宿主在应用内渲染一个按字段白名单显示的可移动调试浮窗；
+ *      - type = "control"（v1.9.8）：受控面板（{@link ControlPanelActivity}）。在 JSON 里声明
+ *        申请的能力（caps：status / control）与可用动作（actions：pause / resume / lap / stop），
+ *        打开前必须由用户逐项授权（授权记录绑定本插件 JSON 内容指纹，内容一改自动失效），
+ *        每次点击动作都重新校验「插件系统开启 + 插件已启用 + 授权覆盖」；
+ *        只能读取不含坐标的状态摘要、只能控制已开始的记录，不能启动新记录、不能读坐标 / 文件；
  *  · 内置插件「调试工具」（id = debug_tool，type = debug）默认安装，插件系统关闭时不启用；
  *  · 字段只能从宿主白名单里选择，内容全部由宿主提供，插件无法读取文件、网络或任意数据；
  *  · 插件系统（PluginTrust.isSystemEnabled）关闭时，所有 JSON 插件（含内置）都不启用。
@@ -54,8 +59,24 @@ public final class JsonPlugin {
     public static final int SCHEMA_VERSION = 1;
     public static final String TYPE_OVERLAY = "overlay";
     public static final String TYPE_DEBUG = "debug";
+    /** v1.9.8 受控面板（状态摘要 + 控制已开始的记录，需逐项授权）。 */
+    public static final String TYPE_CONTROL = "control";
     public static final String BUILTIN_ID = "debug_tool";
     public static final String BUILTIN_NAME = "调试工具";
+
+    /** v1.9.8 JSON 插件的受控能力关键字（映射到 PluginApi 的 CAP_* 位）。 */
+    public static final String CAP_KEY_STATUS = "status";
+    public static final String CAP_KEY_CONTROL = "control";
+    public static final String[] CAP_KEYS = {CAP_KEY_STATUS, CAP_KEY_CONTROL};
+    private static final String[] CAP_LABELS = {
+            "读取记录状态摘要（不含坐标）",
+            "控制已开始的记录（暂停 / 继续 / 计圈 / 停止）"
+    };
+    /** v1.9.8 受控面板允许声明的动作（白名单）。 */
+    public static final String[] ACTION_KEYS = {"pause", "resume", "lap", "stop"};
+    private static final String[] ACTION_LABELS = {"暂停", "继续", "计圈", "停止并保存"};
+    /** JSON 插件授权记录前缀（gpshp_json_plugins 偏好内，键 = grant_<id>）。 */
+    public static final String GRANT_PREFIX = "grant_";
 
     /** 单个插件文件大小上限（UTF-8 字节）。 */
     public static final int MAX_BYTES = 64 * 1024;
@@ -99,9 +120,14 @@ public final class JsonPlugin {
         public final boolean builtin;
         /** 原始 JSON 文本（用户加载的插件会原样保存，便于再次解析）。 */
         public final String raw;
+        /** v1.9.8 受控插件申请的能力位（PluginApi.CAP_STATUS / CAP_CONTROL；非 control 类型为 0）。 */
+        public final int requestCaps;
+        /** v1.9.8 受控插件声明的动作（pause / resume / lap / stop；非 control 类型为空数组）。 */
+        public final String[] actions;
 
         Plugin(String id, String name, String version, String type, String title,
-               int refreshMs, String[] fields, boolean builtin, String raw) {
+               int refreshMs, String[] fields, boolean builtin, String raw,
+               int requestCaps, String[] actions) {
             this.id = id;
             this.name = name;
             this.version = version;
@@ -111,6 +137,25 @@ public final class JsonPlugin {
             this.fields = fields;
             this.builtin = builtin;
             this.raw = raw;
+            this.requestCaps = requestCaps;
+            this.actions = actions == null ? new String[0] : actions;
+        }
+
+        public boolean isControl() {
+            return TYPE_CONTROL.equals(type);
+        }
+    }
+
+    /** v1.9.8 JSON 插件授权记录：能力位 + 绑定内容指纹 + 授权时间。 */
+    public static final class Grant {
+        public final int caps;
+        public final String fingerprint;
+        public final long grantedAtMs;
+
+        Grant(int caps, String fingerprint, long grantedAtMs) {
+            this.caps = caps;
+            this.fingerprint = fingerprint;
+            this.grantedAtMs = grantedAtMs;
         }
     }
 
@@ -179,6 +224,133 @@ public final class JsonPlugin {
         return sb.toString();
     }
 
+    // ===================== v1.9.8 纯逻辑：受控能力 / 动作 =====================
+
+    /** 能力关键字 → PluginApi 能力位；未知返回 0。 */
+    public static int capBit(String key) {
+        if (key == null) return 0;
+        String k = key.trim().toLowerCase(Locale.US);
+        if (CAP_KEY_STATUS.equals(k)) return PluginApi.CAP_STATUS;
+        if (CAP_KEY_CONTROL.equals(k)) return PluginApi.CAP_CONTROL;
+        return 0;
+    }
+
+    public static String capLabel(String key) {
+        int bit = capBit(key);
+        if (bit == PluginApi.CAP_STATUS) return CAP_LABELS[0];
+        if (bit == PluginApi.CAP_CONTROL) return CAP_LABELS[1];
+        return "";
+    }
+
+    public static String capKeyForBit(int bit) {
+        if (bit == PluginApi.CAP_STATUS) return CAP_KEY_STATUS;
+        if (bit == PluginApi.CAP_CONTROL) return CAP_KEY_CONTROL;
+        return "";
+    }
+
+    public static String capListText() {
+        return CAP_KEY_STATUS + " / " + CAP_KEY_CONTROL;
+    }
+
+    public static boolean isKnownAction(String key) {
+        if (key == null) return false;
+        return actionIndex(key) >= 0;
+    }
+
+    public static int actionIndex(String key) {
+        if (key == null) return -1;
+        String k = key.trim().toLowerCase(Locale.US);
+        for (int i = 0; i < ACTION_KEYS.length; i++) {
+            if (ACTION_KEYS[i].equals(k)) return i;
+        }
+        return -1;
+    }
+
+    public static String actionLabel(String key) {
+        int i = actionIndex(key);
+        return i < 0 ? "" : ACTION_LABELS[i];
+    }
+
+    public static String actionListText() {
+        StringBuilder sb = new StringBuilder();
+        for (String k : ACTION_KEYS) {
+            if (sb.length() > 0) sb.append(" / ");
+            sb.append(k);
+        }
+        return sb.toString();
+    }
+
+    /** 能力位 → 中文摘要（复用第三方插件同一套能力位）。 */
+    public static String capsSummary(int bits) {
+        return PluginApi.capsSummary(PluginApi.sanitizeCaps(bits));
+    }
+
+    /** 动作数组 → 中文摘要，例如「暂停 / 计圈」。 */
+    public static String actionsSummary(String[] actions) {
+        if (actions == null || actions.length == 0) return "无";
+        StringBuilder sb = new StringBuilder();
+        for (String a : actions) {
+            String lb = actionLabel(a);
+            if (lb.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(" / ");
+            sb.append(lb);
+        }
+        return sb.length() == 0 ? "无" : sb.toString();
+    }
+
+    /** 插件内容指纹（SHA-256）：授权绑定它，JSON 内容或被改动即失效。 */
+    public static String fingerprint(Plugin p) {
+        if (p == null || p.raw == null) return "";
+        return PluginTrust.sha256Hex(p.raw.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public static String encodeGrant(int caps, String fingerprint, long grantedAtMs) {
+        return PluginApi.sanitizeCaps(caps) + "|" + grantedAtMs + "|"
+                + (fingerprint == null ? "" : fingerprint);
+    }
+
+    /** 解析 JSON 插件授权记录；格式非法返回 null。 */
+    public static Grant parseGrant(String raw) {
+        if (raw == null) return null;
+        String[] parts = raw.split("\\|", -1);
+        if (parts.length != 3) return null;
+        int caps;
+        long ts;
+        try {
+            caps = Integer.parseInt(parts[0]);
+            ts = Long.parseLong(parts[1]);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        if (caps <= 0 || caps > PluginApi.CAP_ALL) return null;
+        if (ts <= 0L) return null;
+        if (!PluginTrust.isValidSigHex(parts[2])) return null;
+        return new Grant(caps, parts[2].toLowerCase(Locale.US), ts);
+    }
+
+    /** 授权记录是否仍适用于该插件：指纹一致且至少有一项能力。 */
+    public static boolean grantUsable(Grant g, Plugin p) {
+        if (g == null || p == null) return false;
+        if (g.caps <= 0) return false;
+        String fp = fingerprint(p);
+        return !fp.isEmpty() && fp.equalsIgnoreCase(g.fingerprint);
+    }
+
+    /** 授权是否覆盖所需能力位（不要求与申请一致，只看是否在授权范围内）。 */
+    public static boolean grantCovers(Grant g, Plugin p, int needCap) {
+        if (!grantUsable(g, p)) return false;
+        int need = PluginApi.sanitizeCaps(needCap);
+        if (need == 0) return false;
+        return (g.caps & need) == need;
+    }
+
+    /** 授权能力必须是插件申请能力的子集（不能授权插件未申请的）。 */
+    public static boolean isGrantSubset(int caps, Plugin p) {
+        if (p == null) return false;
+        int c = PluginApi.sanitizeCaps(caps);
+        return c != 0 && (c & p.requestCaps) == c;
+    }
+
     private static boolean isIntegral(Number n) {
         if (n == null) return false;
         if (n instanceof Long || n instanceof Integer) return true;
@@ -213,9 +385,10 @@ public final class JsonPlugin {
         if (!(tv instanceof String)) return fail("缺少插件类型 type");
         String type = ((String) tv).trim().toLowerCase(Locale.US);
         boolean isDebug = TYPE_DEBUG.equals(type);
-        if (!isDebug && !TYPE_OVERLAY.equals(type)) {
+        boolean isControl = TYPE_CONTROL.equals(type);
+        if (!isDebug && !isControl && !TYPE_OVERLAY.equals(type)) {
             return fail("不支持的插件类型：" + tv + "（支持 " + TYPE_DEBUG + " 调试窗口 / "
-                    + TYPE_OVERLAY + " 声明浮窗）");
+                    + TYPE_OVERLAY + " 声明浮窗 / " + TYPE_CONTROL + " 受控面板）");
         }
 
         Object iv = root.get("id");
@@ -243,7 +416,7 @@ public final class JsonPlugin {
             }
         }
 
-        String cfgKey = isDebug ? "debug" : "overlay";
+        String cfgKey = isDebug ? "debug" : (isControl ? "control" : "overlay");
         Object ov = root.get(cfgKey);
         if (ov == null && isDebug) {
             // 兼容：debug 类型也接受 overlay 配置块（title / refresh_ms）
@@ -277,8 +450,72 @@ public final class JsonPlugin {
         }
 
         List<String> fields = new ArrayList<>();
+        int requestCaps = 0;
+        List<String> actions = new ArrayList<>();
         if (isDebug) {
             // debug 类型固定显示宿主的全部底层采集信息，不需要也不使用 fields 白名单
+        } else if (isControl) {
+            // ---- v1.9.8 受控能力声明 ----
+            Object cv = cfg.get("caps");
+            if (!(cv instanceof List) || ((List<?>) cv).isEmpty()) {
+                return fail("control.caps 必须是非空数组（可用：" + capListText() + "）");
+            }
+            List<?> cl = (List<?>) cv;
+            if (cl.size() > CAP_KEYS.length * 2) {
+                return fail("control.caps 项过多（只支持 " + capListText() + "）");
+            }
+            for (Object o : cl) {
+                if (!(o instanceof String)) return fail("control.caps 只能包含能力名（字符串）");
+                int bit = capBit((String) o);
+                if (bit == 0) {
+                    return fail("control.caps 不支持的能力：" + o + "（可用：" + capListText() + "）");
+                }
+                requestCaps |= bit;
+            }
+            requestCaps = PluginApi.sanitizeCaps(requestCaps);
+            if (requestCaps == 0) {
+                return fail("control.caps 没有可用能力（可用：" + capListText() + "）");
+            }
+            Object av = cfg.get("actions");
+            if (av != null) {
+                if (!(av instanceof List)) return fail("control.actions 必须是数组（可用：" + actionListText() + "）");
+                List<?> al = (List<?>) av;
+                if (al.isEmpty()) return fail("control.actions 不能为空数组（不用请省略）");
+                if (al.size() > ACTION_KEYS.length * 2) {
+                    return fail("control.actions 项过多（可用：" + actionListText() + "）");
+                }
+                for (Object o : al) {
+                    if (!(o instanceof String)) return fail("control.actions 只能包含动作名（字符串）");
+                    String key = ((String) o).trim().toLowerCase(Locale.US);
+                    if (!isKnownAction(key)) {
+                        return fail("control.actions 不支持的动作：" + o + "（可用：" + actionListText() + "）");
+                    }
+                    if (!actions.contains(key)) actions.add(key);
+                }
+                if ((requestCaps & PluginApi.CAP_CONTROL) == 0) {
+                    return fail("control.actions 需要同时申请 control 能力");
+                }
+            } else if ((requestCaps & PluginApi.CAP_CONTROL) != 0) {
+                // 申请了 control 但未写 actions：默认允许全部四个动作
+                for (String a : ACTION_KEYS) actions.add(a);
+            }
+            Object fv = cfg.get("fields");
+            if (fv != null) {
+                if (!(fv instanceof List)) return fail("control.fields 必须是数组");
+                List<?> fl = (List<?>) fv;
+                if (fl.size() > MAX_FIELDS) {
+                    return fail("control.fields 字段过多（最多 " + MAX_FIELDS + " 个）");
+                }
+                for (Object o : fl) {
+                    if (!(o instanceof String)) return fail("control.fields 只能包含字段名（字符串）");
+                    String key = ((String) o).trim().toLowerCase(Locale.US);
+                    if (!isKnownField(key)) continue;
+                    if (!fields.contains(key)) fields.add(key);
+                }
+                if (fields.isEmpty()) {
+                    return fail("control.fields 没有可用字段（可用字段：" + fieldListText() + "）");
+                }
+            }
         } else {
             Object fv = cfg.get("fields");
             if (!(fv instanceof List) || ((List<?>) fv).isEmpty()) {
@@ -300,7 +537,8 @@ public final class JsonPlugin {
         }
 
         Plugin plugin = new Plugin(id, name, version, type, title, refresh,
-                fields.toArray(new String[0]), BUILTIN_ID.equals(id), t);
+                fields.toArray(new String[0]), BUILTIN_ID.equals(id), t,
+                requestCaps, actions.toArray(new String[0]));
         return new Result(plugin, null);
     }
 
@@ -457,6 +695,59 @@ public final class JsonPlugin {
         return out;
     }
 
+    /** v1.9.8 按 id 找当前已装插件（内置或已加载用户插件）；找不到返回 null。 */
+    public static Plugin findInstalled(Context ctx, String id) {
+        if (ctx == null || id == null || id.isEmpty() || !isValidId(id)) return null;
+        if (BUILTIN_ID.equals(id)) return builtin(ctx);
+        String raw = prefs(ctx).getString(KEY_PREFIX + id, null);
+        if (raw == null) return null;
+        Result r = parse(raw);
+        if (!r.ok() || !id.equals(r.plugin.id) || r.plugin.builtin) return null;
+        return r.plugin;
+    }
+
+    // ===================== v1.9.8 Android 侧：JSON 插件受控授权 =====================
+
+    /** 读取 JSON 插件授权记录（原始记录，不校验启用 / 系统开关）。 */
+    public static Grant grantFor(Context ctx, String id) {
+        if (ctx == null || id == null || !isValidId(id)) return null;
+        return parseGrant(prefs(ctx).getString(GRANT_PREFIX + id, null));
+    }
+
+    /** 授权当前是否有效可用：插件系统开启 + 授权指纹与当前插件内容一致。 */
+    public static boolean isGranted(Context ctx, Plugin p) {
+        if (ctx == null || p == null || !p.isControl()) return false;
+        if (!PluginTrust.isSystemEnabled(ctx)) return false;
+        return grantUsable(grantFor(ctx, p.id), p);
+    }
+
+    /**
+     * 为受控 JSON 插件保存授权：caps 必须是插件申请能力的非空子集；
+     * 授权绑定插件当前 JSON 内容指纹（内容修改后原授权自动失效）。
+     */
+    public static boolean authorizeControl(Context ctx, Plugin p, int caps) {
+        if (ctx == null || p == null || !p.isControl()) return false;
+        if (!PluginTrust.isSystemEnabled(ctx)) return false;
+        if (!isInstalled(ctx, p.id)) return false;
+        if (!isGrantSubset(caps, p)) return false;
+        int c = PluginApi.sanitizeCaps(caps);
+        String fp = fingerprint(p);
+        if (fp.isEmpty()) return false;
+        boolean ok = prefs(ctx).edit().putString(GRANT_PREFIX + p.id,
+                encodeGrant(c, fp, System.currentTimeMillis())).commit();
+        if (ok) RawLogger.write(ctx, "EVENT", "JSON_PLUGIN_GRANT|id=" + p.id + "|caps=" + c
+                + "|fp=" + PluginTrust.shortSig(fp));
+        return ok;
+    }
+
+    /** 撤销受控 JSON 插件授权。 */
+    public static boolean revokeControl(Context ctx, String id) {
+        if (ctx == null || id == null || !isValidId(id)) return false;
+        boolean ok = prefs(ctx).edit().remove(GRANT_PREFIX + id).commit();
+        if (ok) RawLogger.write(ctx, "EVENT", "JSON_PLUGIN_REVOKE|id=" + id);
+        return ok;
+    }
+
     /** 纯逻辑：启用状态文案（可单测）。 */
     public static String enabledLabel(boolean enabled) {
         return enabled ? "已启用" : "已停用";
@@ -515,9 +806,11 @@ public final class JsonPlugin {
         if (!exists && userPlugins(ctx).size() >= MAX_USER_PLUGINS) {
             return "已加载的 JSON 插件过多（最多 " + MAX_USER_PLUGINS + " 个）";
         }
-        boolean ok = sp.edit().putString(key, p.raw).commit();
+        // v1.9.8 内容变化后原受控授权自动失效：重新加载同一 id 时清掉旧授权，需重新确认
+        boolean ok = sp.edit().putString(key, p.raw).remove(GRANT_PREFIX + p.id).commit();
         if (!ok) return "保存插件失败";
-        RawLogger.write(ctx, "EVENT", "JSON_PLUGIN_LOAD|id=" + p.id + "|fields=" + p.fields.length);
+        RawLogger.write(ctx, "EVENT", "JSON_PLUGIN_LOAD|id=" + p.id + "|fields=" + p.fields.length
+                + "|caps=" + p.requestCaps);
         return null;
     }
 
@@ -525,7 +818,7 @@ public final class JsonPlugin {
     public static boolean remove(Context ctx, String id) {
         if (ctx == null || id == null || BUILTIN_ID.equals(id)) return false;
         boolean ok = prefs(ctx).edit().remove(KEY_PREFIX + id)
-                .remove(ENABLED_PREFIX + id).commit();
+                .remove(ENABLED_PREFIX + id).remove(GRANT_PREFIX + id).commit();
         if (ok) RawLogger.write(ctx, "EVENT", "JSON_PLUGIN_REMOVE|id=" + id);
         return ok;
     }

@@ -1,5 +1,18 @@
 # 版本记录
 
+## v1.9.8
+
+- **JSON 受控插件 `type = control`（受控面板）**：现在在 JSON 里就能声明「受控」能力，不需要再装一个独立插件 App：
+  - `control.caps`（必填）：`status`（读取记录状态摘要，不含坐标）/ `control`（控制已开始的记录），可只申请其中一位；
+  - `control.actions`（可选）：`pause` / `resume` / `lap` / `stop` 白名单（**没有 `start`**，JSON 插件不能启动新记录）；未写且申请了 `control` 时默认全部四个；声明了 `actions` 必须同时申请 `control`；
+  - `control.fields`（可选）：白名单字段（同 overlay），在状态摘要下方追加显示宿主字段。
+- **逐项授权 + JSON 内容指纹绑定**：打开受控面板前若未授权，先弹授权弹窗——显示插件名、id、内容指纹前 16 位、申请能力与可执行动作；多选能力默认只勾选只读的 `status`，`control` 必须用户手动勾选，且只能授予插件申请的能力（子集）。授权记录 `gpshp_json_plugins` 的 `grant_<id>` 绑定 `sha256(原始 JSON)`：修改或重新加载同一 id 的 JSON 后原授权自动失效、需重新确认；`install` / `remove` 时清除旧授权；插件系统或实验性总开关关闭时授权保留但不可用。
+- **`ControlPanelActivity` 受控面板**：应用内 Dialog 风格可移动浮动 Activity（`exported=false`、不进最近任务、不申请系统悬浮窗权限，位置存 `control_win_x / control_win_y`）；显示状态摘要、声明字段、声明能力与动作、授权状态，底部「授权管理 / 撤销」与按 `actions` 动态生成的动作按钮。每次点击动作都重新校验「插件系统开启 + 插件已安装且启用 + 动作在声明范围内 + 授权覆盖 `control`」；停用 / 移除 / 关闭插件系统后，下一次刷新或 `onResume` 立即结束窗口；未授予 `control` 时按钮显示「（未授权）」且不可点击。
+- **共用执行入口**：`PluginControl` 抽出第三方网关的 `status` 摘要与控制执行（`pause / resume / lap / stop`），Binder 网关与受控面板共用同一套逻辑与边界——无 `start`、不读坐标 / 轨迹文件。审计日志新增 `CONTROL_PANEL_OPEN`、`JSON_PLUGIN_GRANT`、`JSON_PLUGIN_CONTROL`、`JSON_PLUGIN_REVOKE`。
+- **BETA 外置目录**：新增 `GPSHP/BETA/plugins/example_control.json` 示例（三种存储通道都会补写，不覆盖已有文件）；README 补充 `control` 用法。新增源码：`PluginControl.java`、`JsonGrantDialog.java`、`ControlPanelActivity.java`。
+- **测试**：新增 `TestV198`（132 项：常量、能力 / 动作纯逻辑、示例 control 解析、caps / actions / fields 边界、overlay / debug 回归、授权编码 / 指纹 / 子集 / 覆盖、受控面板与授权弹窗静态门禁、网关复用、BETA 三通道、Manifest）；`TestV197（58）/ V196（31）/ V195（107）/ V194（106）/ V193（65）/ V192（26）/ V191（97）/ V190（85）/ V183（31）/ V182（55）` 全部通过。
+- 体积：APK 234,437 字节（约 229 KB），versionCode 34 / 1.9.8，33 个 Java 文件，无第三方库，原调试签名不变；清单未新增权限。
+
 ## v1.9.7
 
 - **实验性功能外置目录 `GPSHP/BETA/`**（与 `GPSHP/data` 同级，仅实验性功能总开关开启时创建）：

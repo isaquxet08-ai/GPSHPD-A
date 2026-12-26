@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.gpshp.tracker"
-    android:versionCode="33"
-    android:versionName="1.9.7">
+    android:versionCode="34"
+    android:versionName="1.9.8">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
 
@@ -80,6 +80,16 @@
              不导出、不进最近任务，只能由本应用在插件系统开启时启动 -->
         <activity
             android:name=".DebugToolActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:theme="@style/GpshpDebugTheme"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- v1.9.8 受控面板：由 type = control 的 JSON 插件声明并由主界面启动；
+             不导出、不进最近任务；插件系统关闭 / 插件停用 / 移除 / 内容变化时自行结束 -->
+        <activity
+            android:name=".ControlPanelActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:launchMode="singleTop"

@@ -47,6 +47,8 @@ public final class BetaDir {
     public static final String PLUGIN_REL = BETA + "/" + PLUGINS;
     public static final String README = "README.txt";
     public static final String EXAMPLE_FILE = "example_overlay.json";
+    /** v1.9.8 受控面板示例（type = control，caps / actions 受控声明）。 */
+    public static final String EXAMPLE_CONTROL_FILE = "example_control.json";
     /** 列表最多返回的插件文件数。 */
     public static final int MAX_FILES = 20;
     public static final int MAX_BYTES = JsonPlugin.MAX_BYTES;
@@ -77,8 +79,9 @@ public final class BetaDir {
                 + "  · 把 .json 文件放进 plugins/（首部必须是 {，gpshp_plugin = 1）；\n"
                 + "  · 打开 GPSHP → 实验性功能 → 插件系统 →「JSON 插件」，\n"
                 + "    列表里会出现「BETA/plugins 发现」项，点击即可加载；\n"
-                + "  · JSON 插件不加载代码、不申请新权限，只能显示宿主提供的字段或打开内置调试窗口；\n"
-                + "  · 示例见 plugins/example_overlay.json，可复制修改后使用。\n";
+                + "  · JSON 插件不加载代码、不申请新权限，只能显示宿主提供的字段、打开内置调试窗口，\n"
+                + "    或用 type = control 声明受控面板（读取状态摘要 / 暂停 / 继续 / 计圈 / 停止，需逐项授权）；\n"
+                + "  · 示例见 plugins/example_overlay.json 与 plugins/example_control.json，可复制修改后使用。\n";
     }
 
     /** plugins 目录说明（也放在 plugins/README.txt）。 */
@@ -86,11 +89,14 @@ public final class BetaDir {
         return "plugins/ —— JSON 声明式插件目录（BETA）\n"
                 + "================================\n"
                 + "1. 新建或复制一个 .json 文件放在本文件夹，首部（第一个非空字符）必须是 {。\n"
-                + "2. 文件示例见 example_overlay.json（type = overlay，白名单字段）。\n"
+                + "2. 文件示例见 example_overlay.json（type = overlay，白名单字段）\n"
+                + "   与 example_control.json（type = control，受控面板：caps 申请能力、actions 允许动作）。\n"
                 + "3. 在 GPSHP 里进入「更多功能 → 实验性功能（BETA）→ 插件系统 → JSON 插件」，\n"
                 + "   列表会列出本文件夹里的插件文件，点击即可加载。\n"
                 + "4. 校验失败、或 id 与内置 debug_tool 冲突时不会加载；最多额外加载 8 个。\n"
-                + "5. 这里只放声明式 JSON 插件，不加载代码、脚本或可执行文件。\n";
+                + "5. control 类型打开前需在应用内逐项授权（status / control），授权绑定 JSON 内容指纹，\n"
+                + "   内容修改后自动失效；只能读取不含坐标的状态摘要、只能控制已开始的记录。\n"
+                + "6. 这里只放声明式 JSON 插件，不加载代码、脚本或可执行文件。\n";
     }
 
     /** 示例 overlay 插件（可直接被 JsonPlugin.parse 通过）。 */
@@ -105,6 +111,24 @@ public final class BetaDir {
                 + "    \"title\": \"示例调试信息\",\n"
                 + "    \"refresh_ms\": 1000,\n"
                 + "    \"fields\": [\"time\", \"position\", \"accuracy\", \"satellites\", \"record\", \"distance\"]\n"
+                + "  }\n"
+                + "}\n";
+    }
+
+    /** v1.9.8 示例受控面板插件（type = control，可直接被 JsonPlugin.parse 通过）。 */
+    public static String exampleControlJson() {
+        return "{\n"
+                + "  \"gpshp_plugin\": 1,\n"
+                + "  \"id\": \"beta_control\",\n"
+                + "  \"name\": \"BETA 受控示例\",\n"
+                + "  \"version\": \"1.0\",\n"
+                + "  \"type\": \"control\",\n"
+                + "  \"control\": {\n"
+                + "    \"title\": \"受控面板示例\",\n"
+                + "    \"refresh_ms\": 1000,\n"
+                + "    \"caps\": [\"status\", \"control\"],\n"
+                + "    \"actions\": [\"pause\", \"resume\", \"lap\", \"stop\"],\n"
+                + "    \"fields\": [\"record\", \"points\", \"distance\", \"hr\"]\n"
                 + "  }\n"
                 + "}\n";
     }
@@ -190,6 +214,7 @@ public final class BetaDir {
         writeDirectIfAbsent(new File(root, README), betaReadme());
         writeDirectIfAbsent(new File(dir, README), pluginsReadme());
         if (fresh) writeDirectIfAbsent(new File(dir, EXAMPLE_FILE), exampleOverlayJson());
+        writeDirectIfAbsent(new File(dir, EXAMPLE_CONTROL_FILE), exampleControlJson());
     }
 
     private static void writeDirectIfAbsent(File f, String content) throws IOException {
@@ -273,6 +298,7 @@ public final class BetaDir {
         }
         writeSafIfAbsent(ctx, dir, README, pluginsReadme());
         if (fresh) writeSafIfAbsent(ctx, dir, EXAMPLE_FILE, exampleOverlayJson());
+        writeSafIfAbsent(ctx, dir, EXAMPLE_CONTROL_FILE, exampleControlJson());
         writeSafIfAbsent(ctx, root, README, betaReadme());
     }
 
@@ -333,6 +359,7 @@ public final class BetaDir {
         if (fresh) {
             writeMediaIfAbsent(ctx, pluginsRel, EXAMPLE_FILE, "application/json", exampleOverlayJson());
         }
+        writeMediaIfAbsent(ctx, pluginsRel, EXAMPLE_CONTROL_FILE, "application/json", exampleControlJson());
     }
 
     private static void writeMediaIfAbsent(Context ctx, String rel, String name, String mime, String content)

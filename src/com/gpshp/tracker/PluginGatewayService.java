@@ -147,11 +147,11 @@ public class PluginGatewayService extends Service {
                 if (PluginApi.CMD_STATUS.equals(cmd)) {
                     status = PluginApi.RESULT_OK;
                     msg = "ok";
-                    outData = statusLines();
+                    outData = PluginControl.statusData();
                 } else {
-                    int[] r = control(cmd);
+                    int[] r = PluginControl.exec(svc, cmd);
                     status = r[0];
-                    msg = resultMessage(r[1]);
+                    msg = PluginControl.reasonMessage(r[1]);
                 }
                 writeResult(reply, status, msg, outData);
                 log(pkg, cmd, status == PluginApi.RESULT_OK ? "ok" : ("err=" + status));
@@ -169,58 +169,4 @@ public class PluginGatewayService extends Service {
                 + "|cmd=" + (cmd == null ? "?" : cmd) + "|result=" + result);
     }
 
-    private static String resultMessage(int code) {
-        switch (code) {
-            case 0: return "ok";
-            case 1: return "当前未在记录，插件只能控制已开始的记录";
-            case 2: return "已处于暂停状态";
-            case 3: return "未处于暂停状态";
-            case 4: return "暂停中不能计圈";
-            case 5: return "未授予定位权限，无法记录";
-            default: return "失败";
-        }
-    }
-
-    /** 状态摘要（不含坐标、不含轨迹文件内容）。 */
-    private String statusLines() {
-        StringBuilder sb = new StringBuilder();
-        sb.append("running=").append(TrackService.sRunning ? 1 : 0).append('\n');
-        sb.append("paused=").append(TrackService.sPaused ? 1 : 0).append('\n');
-        sb.append("workout=").append(TrackService.sWorkoutType == null ? "" : TrackService.sWorkoutType).append('\n');
-        sb.append("elapsed_s=").append(TrackService.sMovingS).append('\n');
-        sb.append("distance_m=").append(TrackService.sDistM).append('\n');
-        sb.append("points=").append(TrackService.sPoints).append('\n');
-        sb.append("hr_bpm=").append(TrackService.sHr).append('\n');
-        sb.append("avg_hr_bpm=").append(TrackService.sAvgHr).append('\n');
-        sb.append("kcal=").append(Math.round(TrackService.sKcal)).append('\n');
-        sb.append("api=").append(PluginApi.API_VERSION);
-        return sb.toString();
-    }
-
-    /** 控制已开始的记录，返回 [结果码, 原因码]。 */
-    private int[] control(String cmd) {
-        if (!TrackService.sRunning) return new int[]{PluginApi.RESULT_ERROR, 1};
-        String action;
-        if (PluginApi.CMD_PAUSE.equals(cmd)) {
-            if (TrackService.sPaused) return new int[]{PluginApi.RESULT_OK, 0};
-            action = TrackService.ACTION_PAUSE;
-        } else if (PluginApi.CMD_RESUME.equals(cmd)) {
-            if (!TrackService.sPaused) return new int[]{PluginApi.RESULT_ERROR, 3};
-            action = TrackService.ACTION_RESUME;
-        } else if (PluginApi.CMD_STOP.equals(cmd)) {
-            action = TrackService.ACTION_STOP;
-        } else if (PluginApi.CMD_LAP.equals(cmd)) {
-            if (TrackService.sPaused) return new int[]{PluginApi.RESULT_ERROR, 4};
-            action = TrackService.ACTION_LAP;
-        } else {
-            return new int[]{PluginApi.RESULT_UNSUPPORTED, 0};
-        }
-        try {
-            startService(new Intent(this, TrackService.class).setAction(action));
-            return new int[]{PluginApi.RESULT_OK, 0};
-        } catch (Throwable t) {
-            RawLogger.error(this, "PLUGIN_CONTROL", t);
-            return new int[]{PluginApi.RESULT_ERROR, 6};
-        }
-    }
 }

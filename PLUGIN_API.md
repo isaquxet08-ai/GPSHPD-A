@@ -147,14 +147,15 @@ Bundle call(IBinder gateway, String cmd) throws Exception {
 ## 6. JSON 声明式插件（v1.9.4 起，BETA；v1.9.5 起内置调试工具为 Activity 窗口）
 
 除第三方 App 通过 Binder 网关调用外，插件系统还支持**声明式 JSON 插件**。与上面的 App 插件不同：
-JSON 插件不是 App、不执行任何代码，只声明要打开的调试界面；由 GPSHP 解析 JSON 并渲染/打开，数据全部来自宿主。
+JSON 插件不是 App、不执行任何代码，只声明要打开的界面与（可选）申请的受控能力；由 GPSHP 解析 JSON 并渲染/打开，数据全部来自宿主。
 
-支持两种 `type`：
+支持三种 `type`：
 
 | type | 打开方式 | 内容 |
 |---|---|---|
 | `debug` | 应用内 **Activity 可移动调试窗口**（Dialog 风格浮动窗口，按住标题栏拖动、× 关闭） | 宿主底层**全部采集信息**（GNSS / 记录指标 / 全部传感器原始值 / 系统权限 / 插件状态 / 原样日志末尾） |
 | `overlay` | 应用内可移动声明浮窗 | 只能从宿主 12 项白名单字段中选择显示 |
+| `control`（v1.9.8） | 应用内 **Activity 可移动受控面板**（Dialog 风格浮动窗口） | 状态摘要 + 按 `actions` 声明生成的控制按钮（暂停 / 继续 / 计圈 / 停止并保存）；**打开前须用户逐项授权**，授权绑定 JSON 内容指纹 |
 
 ### 6.1 默认安装的「调试工具」是 Activity 可移动窗口
 
@@ -257,24 +258,67 @@ JSON 插件不是 App、不执行任何代码，只声明要打开的调试界�
    - 启用状态存于 `gpshp_json_plugins` 的 `enabled_<id>`（布尔，缺省视为启用），不随备份导出；移除用户插件时一并清除。
    - 停用后：不再能直接打开（在「JSON 插件」列表里标注「已停用 · 点击查看」，点击只显示详情与「启用」按钮）；正在显示的 `DebugToolActivity` 在下一次刷新或 `onResume` 时检测到停用立即结束，声明浮窗立即收起。
    - 插件系统关闭 / 实验性功能总开关关闭时，全部 JSON 插件强制不启用（与逐项启用状态无关）。
-   - JSON 插件不经过 Binder 网关、不需要「授权」；授权只针对第三方插件 App。
+   - `debug` / `overlay` 类型的 JSON 插件不经过 Binder 网关、不需要能力授权；`control` 类型不经过 Binder 网关，但需要用户在打开前逐项授权（`status` / `control`，见 6.6），授权同样只在本机、绑定插件 JSON 内容指纹，不随备份导出。
+   - 第三方插件 App 的授权只针对其 App 包名 + 签名证书。
 2. **第三方插件 App · 受控网关**：列出所有已安装且声明 `action = com.gpshp.tracker.action.PLUGIN` 的 App（应用名、包名、签名证书 SHA-256 前 16 位、授权状态与能力）。点击某一行进入能力勾选 / 授权 / 撤销弹窗；未发现时显示空状态与接入说明，点「刷新」重新扫描。
    - 「撤销全部授权」只清除第三方 App 授权记录（`gpshp_plugins`），不影响 JSON 插件。
 
-### 6.6 实验性功能外置目录 GPSHP/BETA（v1.9.7 起）
+### 6.6 受控插件 JSON 格式（type = control，v1.9.8 起）
+
+`type = control` 是「JSON 时代」的受控能力：不需要单独装插件 App，在 JSON 里声明**申请的能力**（`caps`）与**允许的动作**（`actions`），由 GPSHP 渲染受控面板，用户逐项授权后才能读取状态摘要 / 控制已开始的记录。
+
+```json
+{
+  "gpshp_plugin": 1,
+  "id": "beta_control",
+  "name": "BETA 受控示例",
+  "version": "1.0",
+  "type": "control",
+  "control": {
+    "title": "受控面板示例",
+    "refresh_ms": 1000,
+    "caps": ["status", "control"],
+    "actions": ["pause", "resume", "lap", "stop"],
+    "fields": ["record", "points", "distance", "hr"]
+  }
+}
+```
+
+配置放在 `control` 块内（`title` / `refresh_ms` 规则同 6.2）：
+
+| 字段 | 必填 | 规则 |
+|---|---|---|
+| `control.caps` | 是 | 非空数组，元素只能是 `status`（读取记录状态摘要，不含坐标）或 `control`（控制已开始的记录）；大小写不敏感，重复合并为位 |
+| `control.actions` | 否 | 数组，元素只能是 `pause` / `resume` / `lap` / `stop`（**没有 `start`**，插件不能启动新记录）；未写且 `caps` 含 `control` 时默认全部四个；声明了 `actions` 必须同时申请 `control`；不能为空数组 |
+| `control.fields` | 否 | 数组（≤16 项），仅接受 6.3 白名单字段，未知字段忽略、全部未知则拒绝；用于在状态摘要下方追加显示宿主字段 |
+
+**受控与授权模型**（与第三方插件 App 的信用模型一致，但不需要装 App）：
+
+- **能力最小化**：JSON 只能申请 `status` / `control` 两位；用户授权时可只勾选其中一部分（默认只勾选只读的 `status`，`control` 必须用户手动勾选）；授权能力必须是申请能力的子集，不能超范围。实际放行 = 授权能力 ∩ 申请能力。
+- **内容指纹绑定**：授权记录写入 `gpshp_json_plugins` 的 `grant_<id> = caps|grantedAtMs|<sha256(原始 JSON)>`。修改 / 重新加载同一 id 的 JSON（内容指纹变化）后原授权自动失效，需重新确认；加载（`install`）与移除插件时都会清掉旧授权。`debug_tool` 为内置保留 id。
+- **三层门禁**：① 实验性功能总开关 + 插件系统开关（关闭时网关组件禁用，JSON 受控面板立即结束，授权保留但不可用）；② 插件已安装且在「插件列表」中启用（停用 / 移除后窗口下一次刷新或 `onResume` 立即结束）；③ 授权指纹与当前插件内容一致且覆盖所需能力位。
+- **每次点击都重新校验**：动作按钮点击时重新读取当前插件与授权，校验「动作在该插件 `actions` 声明内」「授权覆盖 `control` 能力」「当前正在记录 / 状态允许」，再经 `PluginControl.exec` 执行——与 Binder 网关的 `pause / resume / lap / stop` **共用同一执行入口**；不提供 `start`，不读取坐标与轨迹文件。
+- **状态摘要不含坐标**：`status` 只给记录状态（未开始 / 记录中 / 已暂停）、运动类型、用时、距离、轨迹点、心率、卡路里；`control.fields` 里若显式声明 `position` 等白名单字段，则按 overlay 同等规则在面板中显示（宿主渲染，插件本身不执行代码）。
+- **审计**：每次打开面板写 `CONTROL_PANEL_OPEN|plugin=<id>`，每次授权写 `JSON_PLUGIN_GRANT|id=|caps=|fp=`，每次动作写 `JSON_PLUGIN_CONTROL|id=|cmd=|result=`，撤销写 `JSON_PLUGIN_REVOKE|id=`（均进原样日志 EVENT）。
+- **界面**：受控面板是应用内 Dialog 风格浮动 Activity（`ControlPanelActivity`，`exported=false`、不进最近任务、不申请系统悬浮窗权限），按住标题栏拖动（位置存 `gpshp_state` 的 `control_win_x / control_win_y`）、× 关闭；面板底部有「授权管理 / 撤销」可随时改授权或撤销；未授予 `control` 时动作按钮显示「（未授权）」且不可点击。
+- **示例**：`GPSHP/BETA/plugins/example_control.json`（首次创建 BETA 目录时写入；升级到 v1.9.8 后若不存在会补写，不覆盖已有文件）。
+
+### 6.7 实验性功能外置目录 GPSHP/BETA（v1.9.7 起）
 
 - 实验性功能总开关开启时，在 `GPSHP/data` 的同级创建 `GPSHP/BETA/`，按实验性功能分子目录；目前只有 `plugins/`：
   - `GPSHP/BETA/README.txt`、`GPSHP/BETA/plugins/README.txt`：目录与用法说明；
-  - `GPSHP/BETA/plugins/example_overlay.json`：可加载的 overlay 示例插件（首次创建目录时写入，已存在不覆盖）。
+  - `GPSHP/BETA/plugins/example_overlay.json`：可加载的 overlay 示例插件（首次创建目录时写入，已存在不覆盖）；
+  - `GPSHP/BETA/plugins/example_control.json`（v1.9.8 起）：受控面板示例（`type = control`，`caps = status + control`，四个动作）。
 - 存储通道与轨迹数据一致（不新增权限）：直接存储 `/sdcard/GPSHP/BETA/...`；已授权 SAF 目录时逐级创建 `BETA` / `plugins`；Android 11+ 无上述权限时写入 `Download/GPSHP/BETA/...`（媒体存储）。
 - 关闭实验性功能总开关或移除已加载插件时，不会删除 `GPSHP/BETA/` 与用户放入的文件。
 - 「JSON 插件」列表只列出 `BETA/plugins/` 下文件名以 `.json` 结尾、不带路径、1 B–64 KB 的文件（最多 20 个），点击后才加载，不自动加载、不执行。
 - 说明：`BetaDir` 只写文本说明与示例 JSON，不写代码 / 可执行文件。
 
-### 6.7 变更记录
+### 6.8 变更记录
 
 
 - **v1.9.4**：新增 JSON 声明式插件（`type = overlay`）与内置「调试工具」；默认安装、插件系统关闭即停用。
 - **v1.9.5**：内置「调试工具」升级为 `type = debug` 的 **Activity 可移动调试窗口**，显示底层全部采集信息（GNSS / 记录 / 全部传感器原始值 / 系统权限 / 插件 / 原样日志）；`overlay` 仍保留为可选声明浮窗类型；新增 `DebugReport` 与 `DebugToolActivity`。
 - **v1.9.6**：「授权插件」改为完整「插件列表」：内置 / JSON 插件逐项启用 / 停用（`enabled_<id>`），第三方插件 App 同屏列出并可逐个授权；空状态给出接入说明与「刷新」。停用的 JSON 插件无法打开，已打开的调试窗口 / 声明浮窗自动关闭。
 - **v1.9.7**：新增实验性功能外置目录 `GPSHP/BETA/`（与 `data` 同级），内含 `plugins/` 插件目录、说明文件与示例 overlay 插件；「JSON 插件」列表会列出 `BETA/plugins/` 下的 `.json` 并支持点击加载；关闭总开关不删除目录与文件。
+- **v1.9.8**：新增 JSON 受控插件 `type = control`（受控面板）：JSON 内声明 `caps`（`status` / `control`）与 `actions`（`pause` / `resume` / `lap` / `stop`，无 `start`）；打开前须用户逐项授权（默认只勾只读 `status`），授权记录 `grant_<id>` 绑定 JSON 内容指纹，内容变化 / 重新加载即失效；`ControlPanelActivity` 可移动受控面板每次点击都重新校验系统开关、启用状态、动作声明与授权，经共享的 `PluginControl.exec` 执行；第三方 App 网关同步复用 `PluginControl`；BETA 目录新增 `example_control.json`。
