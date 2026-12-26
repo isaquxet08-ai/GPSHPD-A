@@ -1,6 +1,6 @@
 # GPSHP Tracker
 
-> 约 125 KB 的 Android 原生轨迹与跑步记录器：免费 GNSS 定位、红线实时绘线、跑步运动模式（配速 / 计圈 / 语音 / 目标）、BLE 心率设备、免费街道 / 卫星双底图、全传感器融合、原样日志、GPX / KML / CSV 与活动图导出。无第三方库、无广告、无联网上传。
+> 约 133 KB 的 Android 原生轨迹与运动记录器：免费 GNSS 定位、红线实时绘线、跑步 / 跳绳运动模式（配速 / 次数 / 计圈 / 语音 / 目标）、BLE 心率设备、免费街道 / 卫星双底图、全传感器融合、原样日志、GPX / KML / CSV 与活动图导出。无第三方库、无广告、无联网上传。
 
 [![Platform](https://img.shields.io/badge/Android-7.0%20(API%2024)%20%E2%80%93%2016%20(API%2036)-3DDC84?logo=android&logoColor=white)](#)
 [![Language](https://img.shields.io/badge/Language-Java%208-orange)](#)
@@ -12,8 +12,9 @@
 
 - **多星座 GNSS**：使用系统 `LocationManager` / `GnssStatus`，支持 GPS、北斗、GLONASS、Galileo；实时显示参与定位的 GPS / 北斗卫星数，无网络也能记录（数据直接落盘）。
 - **红线轨迹**：白色描边 + 红色主线，起点绿点、终点红点、当前位置蓝色方位箭头；可切换按速度着色。
-- **跑步 / 运动模式**：室外跑步、快走 / 散步、越野跑、冲刺 / 间歇、自由记录；实时配速、步频、心率区间、卡路里、自动 / 手动计圈、自动暂停、语音播报、距离 / 时间 / 卡路里目标。
-- **BLE 心率设备**：标准 BLE 心率服务（0x180D），支持开启「心率广播」的心率带、运动手表或手环；绑定后自动连接、断线重连，不依赖厂商 SDK / 云服务。
+- **跑步 / 跳绳运动模式**：室外跑步、快走 / 散步、越野跑、冲刺 / 间歇、跳绳、自由记录；实时配速、步频 / 跳绳频次、心率区间、卡路里、自动 / 手动计圈、自动暂停、语音播报、距离 / 时间 / 卡路里 / 次数目标。
+- **跳绳**：用加速度计合量峰值估次数与频次（阈值 4.0 m/s²、滞回 1.2 m/s²、180 ms 不应期）；室内没有 GNSS 也能记录次数 / 用时 / 卡路里 / 心率，保存为不含 `POINT` 行的 `.data`；按次数手动计圈，卡路里按每分钟次数套 MET（8.8 / 11.8 / 12.3 / 12.6）。
+- **BLE 心率设备**：标准 BLE 心率服务（0x180D），支持开启「心率广播」的心率带、运动手表或手环；扫描点选后需再次确认才绑定，绑定后自动连接、断线重连，不依赖厂商 SDK / 云服务；未绑定时界面明确显示「未绑定」。
 - **免费双底图，无需 API Key**：OpenStreetMap 街道底图 ⇄ Esri World Imagery 卫星影像；无网络或瓦片未就绪时自动用父 / 子级瓦片垫底，最后回退为离线经纬网格。
 - **定位后自动补瓦片**：地图视野外扩一圈的缺失瓦片自动下载（默认开，可关）；缩放时用已缓存的父级放大 / 子级拼合兜底，不闪白；磁盘缓存上限 80 MB，自动按时间淘汰。
 - **全传感器接入**：气压计、加速度、陀螺仪、磁力计、光线、接近、温度、湿度、计步、重力、线性加速度、旋转矢量等全部枚举注册；有硬件就用硬件，没有就自动回退到基本算法，并在 `.data` 与界面标注来源。
@@ -44,7 +45,7 @@
 ```bash
 export ANDROID_HOME=/path/to/android-sdk
 ./build.sh
-# 输出：build/GPSHP_Tracker_v1.7.0.apk
+# 输出：build/GPSHP_Tracker_v1.7.1.apk
 ```
 
 - 首次运行会自动在 `keystore/gpshp-release.jks` 生成本地签名密钥，密码写入 `keystore/gpshp-release.jks.pass`；两者都在 `.gitignore` 中，**不会入库**。请自行备份，丢失后无法覆盖升级同一包名的已安装版本。
@@ -81,12 +82,12 @@ Android 11+ 公共存储授权方式（应用内「存储授权」）：推荐�
 | 轨迹导出 | `/storage/emulated/0/GPSHP/exports/` |
 | 活动图 PNG | `/storage/emulated/0/CAMM PhotoAddress/`（Android 11+ 无直接权限时为 `Pictures/CAMM PhotoAddress/`） |
 
-## `.data` 文件格式（v1.2，向后兼容 v1.0 / v1.1）
+## `.data` 文件格式（v1.3，向后兼容 v1.0–v1.2）
 
 UTF-8 纯文本，坐标为 WGS-84：
 
 ```text
-HEADER|GPSHP|1.2|保存时间
+HEADER|GPSHP|1.3|保存时间
 ACCOUNT|账户名|账户ID
 SESSION|会话ID|开始时间|最后保存时间|ACTIVE|STOPPED
 NAV|GPS|BEIDOU|GLONASS|GALILEO|NETWORK
@@ -94,13 +95,14 @@ ALT|SOURCE=BAROMETER|GNSS|P0_HPA=1013.25
 WORKOUT|TYPE=RUN|GOAL_TYPE=DISTANCE|GOAL_VALUE=5.00|WEIGHT_KG=60.0|AUTO_PAUSE=1|VOICE=1
 POINT|时间戳ms|纬度|经度|海拔m|精度m|速度m/s|provider|星座|GPS星数|北斗星数|气压hPa|高度来源|心率bpm|步频spm
 SENSOR|时间戳ms|类型=原始值@传感器名;...
-LAP|序号|开始ms|用时ms|距离m|平均心率|平均步频|auto|manual
-FOOTER|POINTS=n|DISTANCE_M=x|DURATION_S=y|ELEV_GAIN_M=x|ELEV_LOSS_M=x|MAX_ALT_M=x|MIN_ALT_M=x|STEPS=n|STEP_SOURCE=...|START=t|END=t|WORKOUT=RUN|MOVING_S=x|CALORIES=x|AVG_HR=x|MAX_HR=x|AVG_CADENCE=x
+LAP|序号|开始ms|用时ms|距离m|平均心率|平均步频|auto|manual|跳绳次数
+FOOTER|POINTS=n|DISTANCE_M=x|DURATION_S=y|ELEV_GAIN_M=x|ELEV_LOSS_M=x|MAX_ALT_M=x|MIN_ALT_M=x|STEPS=n|STEP_SOURCE=...|START=t|END=t|WORKOUT=RUN|MOVING_S=x|CALORIES=x|AVG_HR=x|MAX_HR=x|AVG_CADENCE=x|JUMPS=x
 ```
 
-- `WORKOUT`：运动类型（`FREE` / `RUN` / `WALK` / `TRAIL` / `SPRINT`）、目标类型（`NONE` / `DISTANCE` / `TIME` / `CALORIES`）与目标值、体重、自动暂停、语音播报。
-- `LAP`：每圈的距离、运动用时、平均心率、平均步频，`auto` 为自动计圈（跑步 1 km、冲刺 400 m），`manual` 为手动计圈。
-- 兼容性：旧版解析器会忽略新增的 `WORKOUT` / `LAP` 行与 `POINT` 末尾两列；新版解析旧文件时运动类型缺省为 `FREE`、心率 / 步频缺省为 0、运动用时回退为总时长。
+- `WORKOUT`：运动类型（`FREE` / `RUN` / `WALK` / `TRAIL` / `SPRINT` / `JUMP`）、目标类型（`NONE` / `DISTANCE` / `TIME` / `CALORIES` / `JUMPS`）与目标值、体重、自动暂停、语音播报。
+- `LAP`：每圈的距离、运动用时、平均心率、平均步频、跳绳次数；`auto` 为自动计圈（跑步 1 km、冲刺 400 m），`manual` 为手动计圈（跳绳按次数）。
+- `JUMPS` / `FOOTER` 的 `JUMPS`：跳绳累计次数；`POINT` 的 `cadence` 列在跳绳模式下表示频次（次/分）。室内跳绳可没有 `POINT` 行，`DURATION_S` / `MOVING_S` / `JUMPS` / `AVG_HR` / `MAX_HR` 仍完整保存。
+- 兼容性：旧版解析器会忽略新增的 `WORKOUT` / `LAP` 行、`POINT` 末尾两列与 `LAP` / `FOOTER` 末尾字段；新版解析旧文件时运动类型缺省为 `FREE`、心率 / 步频 / 跳绳次数缺省为 0、运动用时回退为总时长。
 - 保存策略：一次记录只对应一个 `.data` 文件；同一会话始终覆盖同一个文件；只在「停止记录」、切后台 / 锁屏 / 按 Home 或手动保存时写盘，不会每画一个点就写一次。加载历史后点「继续当天记录」，新点追加到同一条记录。
 
 ## 传感器优先 / 无硬件回退
@@ -111,6 +113,7 @@ FOOTER|POINTS=n|DISTANCE_M=x|DURATION_S=y|ELEV_GAIN_M=x|ELEV_LOSS_M=x|MAX_ALT_M=
 | 海拔 / 爬升 | 气压计（标准大气压公式 + GPS 校准 p0） | GNSS 海拔 + 精度门限 + 突跳保护 |
 | 静止 / 漂移抑制 | 线性加速度 > 加速度模长波动 | GNSS 速度与位移阈值基本算法 |
 | 步数 | `STEP_COUNTER` > `STEP_DETECTOR` | 总距离 ÷ 0.7 m 步幅估算（标注 `ESTIMATED`） |
+| 跳绳次数 | 加速度合量峰值（慢跟随重力基线，阈值 4.0 m/s²，回落到 1.2 m/s² 重新预备，不应期 180 ms） | 无加速度计无法计次（仍可按用时 / 心率 / 卡路里记录） |
 | 光照 / 接近 / 温湿度 | 对应环境传感器 | 不显示，不影响轨迹与定位 |
 
 所有原始读数一字不改写入 `RAW_SENSOR` 日志；回退与来源在 `.data` 的 `SENSOR`、`FOOTER` 与界面中标注。
@@ -150,7 +153,7 @@ src/com/gpshp/tracker/
   SensorHub.java                     全传感器注册、罗盘 / 计步 / 静止 / 海拔融合与回退
   TileMapView.java                   地图渲染、瓦片缓存与父 / 子级兜底、自动预取、轨迹回放、活动图导出
   ExportPlan.java                    活动图视野与缩放级别的纯计算（补图与绘制共用）
-  Workout.java                       运动类型、配速、卡路里、心率区间、计圈距离等纯计算
+  Workout.java                       运动类型、配速、跳绳 MET 卡路里、心率区间、计圈距离等纯计算
   BleHrClient.java                   BLE 标准心率服务（0x180D）扫描 / 连接 / 重连
   WorkoutVoice.java                  系统 TTS 语音播报与震动提示
   GpshpData.java                     .data 编解码与统计算法
@@ -166,7 +169,7 @@ CHANGELOG.md                         版本记录
 
 ## 版本记录
 
-当前版本 **v1.7.0**。完整历史见 [CHANGELOG.md](CHANGELOG.md)，主要包括：原样日志、保存策略重构、Android 7–16 存储与崩溃兼容、全传感器融合、双底图、缩放兜底与自动补瓦片、活动图导出补图、静止防漂移与海拔保护、跑步运动模式与 BLE 心率设备。
+当前版本 **v1.7.1**。完整历史见 [CHANGELOG.md](CHANGELOG.md)，主要包括：原样日志、保存策略重构、Android 7–16 存储与崩溃兼容、全传感器融合、双底图、缩放兜底与自动补瓦片、活动图导出补图、静止防漂移与海拔保护、跑步 / 跳绳运动模式与 BLE 心率设备。
 
 ## 已知限制
 
@@ -177,6 +180,7 @@ CHANGELOG.md                         版本记录
 - Android 厂商的后台限制差异很大；如需长时间息屏记录，请同时允许后台定位并关闭电池优化。
 - 运动模式的心率只支持标准 BLE 心率广播（0x180D）；依赖厂商 App / 云同步的设备无法直接绑定。语音播报依赖系统中文 TTS 引擎，没有时静默降级。
 - 没有计步传感器的机型步频按速度与步幅估算；卡路里为体重 + 距离 / 速度的估算值，不构成医学或训练建议。
+- 跳绳次数由加速度峰值估算，准确性受手机放置位置（口袋 / 手持）和跳跃幅度影响，仅作运动参考；没有轨迹点的室内跳绳记录只保存为 `.data`，不会导出 GPX / CSV / 活动图。
 
 ## 许可
 

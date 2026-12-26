@@ -26,7 +26,7 @@ import java.util.Map;
  * - 所有原始读数一字不改写入原样日志 RAW_SENSOR（含 sensor type/name、timestampNs、
  *   accuracy、values 原始 float 数组），并按 2 秒汇总写入 .data 的 SENSOR 行。
  * - 高度：气压计优先（标准大气压公式，支持 GPS 反推 p0 与手动校零）；
- *   无气压计的机型自动降级为 GNSS 海拔。
+ *   无气压计机型自动降级为 GNSS 海拔。
  * - 日志频率可切换（1Hz / 5Hz / 关闭），默认 1Hz，避免高频传感器塞爆存储。
  */
 public class SensorHub implements SensorEventListener {
@@ -109,6 +109,11 @@ public class SensorHub implements SensorEventListener {
     private float lastAccelMag = -1f;
     private float accelDeltaEma = -1f;
     private int accelSamples = 0;
+    // v1.7.1 跳绳计数：加速度合量峰值检测（慢跟随重力基线 + 滞回 + 不应期）
+    private int jumps = 0;
+    private float jumpBaseline = -1f;
+    private boolean jumpArmed = true;
+    private long lastJumpMs = 0;
 
     public synchronized void start(Context context, SampleListener sampleListener) {
         stop();
@@ -260,12 +265,25 @@ public class SensorHub implements SensorEventListener {
         lastAccelMag = -1f;
         accelDeltaEma = -1f;
         accelSamples = 0;
+        jumps = 0;
+        jumpBaseline = -1f;
+        jumpArmed = true;
+        lastJumpMs = 0;
         lastLogMs.clear();
         latestValues.clear();
         latestNames.clear();
     }
 
     /** 暂停恢复后把暂停前的步数写回，继续在该基数上累加（STEP_COUNTER 以新事件为基准继续增量）。 */
+    /** 暂停恢复 / 继续历史记录时写回已计跳绳次数。 */
+    public synchronized void restoreJumps(int savedJumps) {
+        if (savedJumps < 0) return;
+        jumps = savedJumps;
+        jumpArmed = true;
+    }
+
+    public synchronized int getJumps() { return jumps; }
+
     public synchronized void restoreSteps(int savedSteps, String source) {
         if (savedSteps <= 0) return;
         steps = savedSteps;
@@ -307,6 +325,30 @@ public class SensorHub implements SensorEventListener {
     public synchronized Map<Integer, String> latestSnapshot() {
         return new LinkedHashMap<>(latestValues);
     }
+
+    /**
+     * 跳绳次数估算：加速度合量高出慢跟随重力基线 4.0 m/s² 记一次，回落到 1.2 m/s² 以下重新预备，
+     * 不应期 180 ms（上限约 330 次/分），避免一次跳跃/落地抖动被计成多次。
+     */
+    private void updateJumpPeak(float mag, long wall) {
+        if (jumpBaseline <= 0f || jumpBaseline < 5f || jumpBaseline > 20f) {
+            jumpBaseline = mag;
+            return;
+        }
+        jumpBaseline = jumpBaseline * 0.996f + mag * 0.004f;
+        float dyn = mag - jumpBaseline;
+        if (dyn > 4.0f) {
+            if (jumpArmed && wall - lastJumpMs >= 180L) {
+                jumps++;
+                lastJumpMs = wall;
+                jumpArmed = false;
+            }
+        } else if (dyn < 1.2f) {
+            jumpArmed = true;
+        }
+    }
+
+    public synchronized boolean hasJumpSensor() { return hasAccelerometer; }
 
     @Override public void onAccuracyChanged(Sensor sensor, int accuracy) { }
 
@@ -379,6 +421,7 @@ public class SensorHub implements SensorEventListener {
                         accelSamples++;
                     }
                     lastAccelMag = mag;
+                    updateJumpPeak(mag, wall);
                     // 无 TYPE_GRAVITY 时，对加速度做低通近似重力，抑制走路倾斜抖动
                     if (!hasGravitySensor) {
                         if (!gravityInit) {

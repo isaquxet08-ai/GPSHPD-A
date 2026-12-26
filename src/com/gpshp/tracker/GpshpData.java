@@ -20,12 +20,13 @@ import java.util.Locale;
  * POINT|时间戳ms|纬度|经度|海拔m|精度m|速度m/s|provider|星座|GPS星数|北斗星数|气压hPa|高度来源
  * ...
  * v1.2 运动模式：新增 WORKOUT 行、LAP 行，POINT 行末尾追加 hr|cadence，FOOTER 末尾追加运动统计。
+ * v1.3 跳绳：LAP 末尾追加 jumps，FOOTER 末尾追加 JUMPS；跳绳会话可没有 POINT 行（室内无 GNSS）。
  * FOOTER|POINTS=n|DISTANCE_M=x|DURATION_S=y|ELEV_GAIN_M=x|ELEV_LOSS_M=x|MAX_ALT_M=x|MIN_ALT_M=x
- *        |STEPS=n|STEP_SOURCE=...|START=t|END=t|WORKOUT=RUN|MOVING_S=x|CALORIES=x|AVG_HR=x|MAX_HR=x|AVG_CADENCE=x
+ *        |STEPS=n|STEP_SOURCE=...|START=t|END=t|WORKOUT=RUN|MOVING_S=x|CALORIES=x|AVG_HR=x|MAX_HR=x|AVG_CADENCE=x|JUMPS=x
  * v1.1/v1.0 向后兼容：旧版 11/13 字段 POINT 行照常解析；新增字段缺省为 0 / GNSS / FREE。
  */
 public class GpshpData {
-    public static final String FORMAT_VERSION = "1.2";
+    public static final String FORMAT_VERSION = "1.3";
     public static final String COORD_SYSTEM = "WGS-84";
 
     public String accountName = "GPSHP 用户";
@@ -51,6 +52,8 @@ public class GpshpData {
     public boolean autoPause = false;
     public boolean voiceAnnounce = true;
     public long movingSeconds = 0;
+    /** v1.3 跳绳累计次数（其它运动为 0）。 */
+    public int jumps = 0;
     public final List<Lap> laps = new ArrayList<>();
 
     /** 计圈记录（自动每 1 km / 5 km / 400 m，或手动计圈）。 */
@@ -61,6 +64,8 @@ public class GpshpData {
         public double distanceM;
         public int avgHr;
         public int cadence;
+        /** v1.3：跳绳圈次数（其它运动为 0）。 */
+        public int jumps;
         public String kind = "auto";
     }
 
@@ -99,7 +104,10 @@ public class GpshpData {
     }
 
     public long durationSeconds() {
-        if (points.size() < 2) return 0;
+        if (points.size() < 2) {
+            // 跳绳可在室内无 GNSS 完成：没有轨迹点时用保存的运动用时作为会话时长
+            return movingSeconds > 0 ? movingSeconds : 0;
+        }
         long diff = points.get(points.size() - 1).time - points.get(0).time;
         return diff > 0 ? diff / 1000 : 0;
     }
@@ -154,12 +162,42 @@ public class GpshpData {
     }
 
     public double calories() {
+        if (Workout.isJump(workoutType)) {
+            long sec = movingSeconds();
+            if (jumps > 0) return Workout.jumpCalories(jumps, sec, weightKg);
+        }
         return Workout.estimateCalories(workoutType, points, weightKg);
     }
 
-    public int avgHr() { return Workout.avgHr(points); }
+    /** 跳绳平均频次（次/分）：按总次数与运动用时计算；无次数时回退到点的平均频次。 */
+    public int avgJumpRate() {
+        if (jumps > 0) return Workout.averageJumpRate(jumps, movingSeconds());
+        return avgCadence();
+    }
 
-    public int maxHr() { return Workout.maxHr(points); }
+    /** 是否是有内容的跳绳会话（含室内无轨迹点、仅计数的情况）。 */
+    public boolean hasJumpSession() {
+        return Workout.isJump(workoutType) && (jumps > 0 || movingSeconds > 0);
+    }
+
+    /** 是否有可保存 / 可展示的会话内容：轨迹点非空，或跳绳会话已有次数/用时。 */
+    public boolean hasSession() {
+        return !points.isEmpty() || hasJumpSession();
+    }
+
+    /** FOOTER 中保存的平均 / 最大心率（无轨迹点的跳绳会话也能回读）。 */
+    public int footerAvgHr = 0;
+    public int footerMaxHr = 0;
+
+    public int avgHr() {
+        int v = Workout.avgHr(points);
+        return v > 0 ? v : footerAvgHr;
+    }
+
+    public int maxHr() {
+        int v = Workout.maxHr(points);
+        return v > 0 ? v : footerMaxHr;
+    }
 
     public int avgCadence() { return Workout.avgCadence(points); }
 
@@ -211,7 +249,8 @@ public class GpshpData {
                     .append('|').append(String.format(Locale.US, "%.1f", l.distanceM))
                     .append('|').append(l.avgHr)
                     .append('|').append(l.cadence)
-                    .append('|').append(esc(l.kind)).append('\n');
+                    .append('|').append(esc(l.kind))
+                    .append('|').append(l.jumps).append('\n');
         }
         sb.append("FOOTER|POINTS=").append(points.size())
                 .append("|DISTANCE_M=").append(String.format(Locale.US, "%.1f", totalDistanceMeters()))
@@ -229,7 +268,8 @@ public class GpshpData {
                 .append("|CALORIES=").append(String.format(Locale.US, "%.1f", calories()))
                 .append("|AVG_HR=").append(avgHr())
                 .append("|MAX_HR=").append(maxHr())
-                .append("|AVG_CADENCE=").append(avgCadence()).append('\n');
+                .append("|AVG_CADENCE=").append(avgCadence())
+                .append("|JUMPS=").append(jumps).append('\n');
         return sb;
     }
 
@@ -296,6 +336,7 @@ public class GpshpData {
                                 l.avgHr = parseInt(f[5]);
                                 l.cadence = parseInt(f[6]);
                                 l.kind = f.length > 7 ? unesc(f[7]) : "auto";
+                                l.jumps = f.length > 8 ? parseInt(f[8]) : 0;
                                 data.laps.add(l);
                             } catch (NumberFormatException ignored) { }
                         }
@@ -336,6 +377,9 @@ public class GpshpData {
                                 else if (f[i].startsWith("STEP_SOURCE=")) data.stepSource = f[i].substring(12);
                                 else if (f[i].startsWith("WORKOUT=")) data.workoutType = Workout.normalizeType(f[i].substring(8));
                                 else if (f[i].startsWith("MOVING_S=")) data.movingSeconds = parseLong(f[i].substring(9));
+                                else if (f[i].startsWith("JUMPS=")) data.jumps = parseInt(f[i].substring(6));
+                                else if (f[i].startsWith("AVG_HR=")) data.footerAvgHr = parseInt(f[i].substring(7));
+                                else if (f[i].startsWith("MAX_HR=")) data.footerMaxHr = parseInt(f[i].substring(7));
                             } catch (NumberFormatException ignored) { }
                         }
                         break;

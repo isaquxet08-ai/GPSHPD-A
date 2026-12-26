@@ -108,10 +108,13 @@ public class MainActivity extends Activity {
     private int lastHr = 0, lastAvgHr = 0, lastMaxHr = 0, lastCadence = 0, lastAvgCadence = 0;
     private int lastLapCount = 0;
     private boolean lastAutoPaused = false;
+    private int lastJumps = -1;
+    private long lastMovingS = -1;
     // v1.7.0 BLE 心率设备扫描绑定
     private BleHrClient scanClient;
     private AlertDialog scanDialog;
     private boolean pendingBleScan = false;
+    private TextView pendingHrBindingText;
     private String lastSensorText = "";
     private String lastSensorReport = "";
     private SensorHub previewSensors;
@@ -175,6 +178,10 @@ public class MainActivity extends Activity {
                     lastAvgCadence = intent.getIntExtra("avgCadence", 0);
                     lastLapCount = intent.getIntExtra("lapCount", loadedData.laps.size());
                     lastAutoPaused = intent.getBooleanExtra("autoPaused", false);
+                    lastJumps = intent.getIntExtra("jumps", lastJumps < 0 ? 0 : lastJumps);
+                    lastMovingS = intent.getLongExtra("movingS", loadedData.movingSeconds);
+                    if (lastJumps >= 0) loadedData.jumps = lastJumps;
+                    if (lastMovingS >= 0) loadedData.movingSeconds = lastMovingS;
                 }
                 // 实时把新坐标加入地图轨迹并立即刷新红线，不再等保存/加载后才显示
                 mapView.appendPoint(p, lastBearing, true);
@@ -195,10 +202,11 @@ public class MainActivity extends Activity {
                         String content = TrackStore.read(MainActivity.this, file);
                         if (!TextUtils.isEmpty(content)) {
                             GpshpData parsed = GpshpData.parse(content);
-                            if (!parsed.points.isEmpty()) {
+                            if (parsed.hasSession()) {
                                 loadedData = parsed;
                                 // 仍在记录时跟随当前点；已停止时自动缩放显示整条红线
-                                mapView.setTrack(loadedData, !tracking);
+                                // 室内跳绳会话可能没有轨迹点，此时只更新统计不清空底图
+                                if (!parsed.points.isEmpty()) mapView.setTrack(loadedData, !tracking);
                             }
                         }
                     } catch (Throwable ignored) { }
@@ -250,8 +258,35 @@ public class MainActivity extends Activity {
                 int idx = intent.getIntExtra("index", 0);
                 double lapDistM = intent.getDoubleExtra("distM", 0);
                 String pace = intent.getStringExtra("pace");
-                Toast.makeText(MainActivity.this, "第 " + idx + " 圈 · " + Workout.distanceText(lapDistM)
-                        + (pace == null ? "" : " · 配速 " + pace), Toast.LENGTH_SHORT).show();
+                int lapJumps = intent.getIntExtra("jumps", 0);
+                if (Workout.isJump(loadedData.workoutType) || lapJumps > 0) {
+                    long lapSec = intent.getLongExtra("durationS", 0);
+                    Toast.makeText(MainActivity.this, "第 " + idx + " 圈 · " + lapJumps + " 次"
+                            + (lapSec > 0 ? " · 用时 " + Workout.formatHms(lapSec) : ""),
+                            Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(MainActivity.this, "第 " + idx + " 圈 · " + Workout.distanceText(lapDistM)
+                            + (pace == null ? "" : " · 配速 " + pace), Toast.LENGTH_SHORT).show();
+                }
+            } else if (TrackService.ACTION_WORKOUT_TICK.equals(action)) {
+                // 跳绳等传感器驱动指标（室内无 GNSS 点时也刷新次数 / 用时 / 卡路里 / 心率）
+                paused = false;
+                updatePauseButton();
+                loadedData.workoutType = Workout.normalizeType(intent.getStringExtra("workoutType"));
+                lastDistM = intent.getDoubleExtra("distM", 0);
+                lastJumps = intent.getIntExtra("jumps", 0);
+                lastMovingS = intent.getLongExtra("movingS", 0);
+                lastKcal = intent.getDoubleExtra("kcal", 0);
+                lastHr = intent.getIntExtra("hr", 0);
+                lastAvgHr = intent.getIntExtra("avgHr", 0);
+                lastMaxHr = intent.getIntExtra("maxHr", 0);
+                lastCadence = intent.getIntExtra("cadence", 0);
+                lastAvgCadence = intent.getIntExtra("avgCadence", 0);
+                lastLapCount = intent.getIntExtra("lapCount", loadedData.laps.size());
+                lastAutoPaused = intent.getBooleanExtra("autoPaused", false);
+                if (lastJumps >= 0) loadedData.jumps = lastJumps;
+                if (lastMovingS >= 0) loadedData.movingSeconds = lastMovingS;
+                updateStats();
             }
         }
     };
@@ -260,6 +295,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         RawLogger.init(this);
         SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        sanitizeHrBinding(sp);
         loadedData.accountName = sp.getString("account_name", "GPSHP 用户");
         loadedData.accountId = sp.getString("account_id", "");
 
@@ -385,7 +421,7 @@ public class MainActivity extends Activity {
                 } else {
                     ensurePermissions();
                     // 「开始记录」= 自由轨迹记录：未加载历史时强制 FREE，避免沿用上次运动类型
-                    if (loadedData.points.isEmpty()) {
+                    if (loadedData.points.isEmpty() && !loadedData.hasJumpSession()) {
                         getSharedPreferences(PREF, MODE_PRIVATE).edit()
                                 .putString("workout_type", Workout.FREE)
                                 .putString("goal_type", Workout.GOAL_NONE)
@@ -470,6 +506,7 @@ public class MainActivity extends Activity {
         filter.addAction(TrackService.ACTION_COMPASS);
         filter.addAction(TrackService.ACTION_SEGMENT);
         filter.addAction(TrackService.ACTION_LAP_DONE);
+        filter.addAction(TrackService.ACTION_WORKOUT_TICK);
         registerReceiver(receiver, filter);
         tracking = isServiceRunning();
         setTracking(tracking);
@@ -638,7 +675,7 @@ public class MainActivity extends Activity {
 
     private void startTrackingService() {
         Intent i = new Intent(this, TrackService.class).setAction(TrackService.ACTION_START);
-        if (loadedData.points.size() > 0 && !currentFileName.isEmpty()) {
+        if ((loadedData.points.size() > 0 || loadedData.hasJumpSession()) && !currentFileName.isEmpty()) {
             i.putExtra(TrackService.EXTRA_POINTS, loadedData.serialize());
             i.putExtra(TrackService.EXTRA_FILE, currentFileName);
         }
@@ -647,8 +684,8 @@ public class MainActivity extends Activity {
     }
 
     private void saveLoadedData() {
-        if (loadedData.points.isEmpty()) {
-            Toast.makeText(this, "暂无轨迹点，请先开始记录或加载历史记录", Toast.LENGTH_SHORT).show();
+        if (!loadedData.hasSession()) {
+            Toast.makeText(this, "暂无轨迹点或运动数据，请先开始记录或加载历史记录", Toast.LENGTH_SHORT).show();
             return;
         }
         try {
@@ -671,7 +708,10 @@ public class MainActivity extends Activity {
 
     private void exportActivityImage() {
         if (loadedData.points.isEmpty()) {
-            Toast.makeText(this, "暂无轨迹点可导出活动图，请先开始记录或加载历史记录", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, Workout.isJump(loadedData.workoutType)
+                            ? "本次跳绳没有 GPS 轨迹点（室内），无法生成地图活动图"
+                            : "暂无轨迹点可导出活动图，请先开始记录或加载历史记录",
+                    Toast.LENGTH_LONG).show();
             return;
         }
         // 导出放到后台线程：先把导出视野缺失的底图瓦片（卫星/街道）补齐，再同步渲染 PNG，
@@ -778,16 +818,20 @@ public class MainActivity extends Activity {
     private void updateStats() {
         String type = Workout.normalizeType(loadedData.workoutType);
         boolean workout = Workout.isWorkout(type);
-        if (loadedData.points.isEmpty()) {
+        boolean jump = Workout.isJump(type);
+        boolean hasJumpLive = jump && (lastJumps >= 0 || loadedData.hasJumpSession());
+        if (loadedData.points.isEmpty() && !hasJumpLive) {
             tvStats.setText("未开始记录 · 距离 0 m · 用时 00:00:00\n"
-                    + "点「开始记录」自由记录轨迹，或点「运动模式」选择室外跑步 / 快走 / 越野跑 / 冲刺间歇");
+                    + "点「开始记录」自由记录轨迹，或点「运动模式」选择室外跑步 / 快走 / 越野跑 / 冲刺间歇 / 跳绳");
             return;
         }
         boolean live = lastDistM >= 0;
         double dist = live ? lastDistM : loadedData.totalDistanceMeters();
         long dur = loadedData.durationSeconds();
-        long moving = loadedData.movingSeconds > 0 ? loadedData.movingSeconds : dur;
-        double alt = loadedData.hasAltitudeData() ? loadedData.points.get(loadedData.points.size() - 1).alt : lastAlt;
+        long moving = (live && lastMovingS >= 0) ? lastMovingS
+                : (loadedData.movingSeconds > 0 ? loadedData.movingSeconds : dur);
+        double alt = loadedData.hasAltitudeData()
+                ? loadedData.points.get(loadedData.points.size() - 1).alt : lastAlt;
         double gain = loadedData.hasAltitudeData() ? loadedData.altitudeGainMeters() : lastElevGain;
         int steps = loadedData.steps > 0 ? loadedData.steps : lastSteps;
         String src = "BAROMETER".equals(lastAltSource) ? "气压" : "GNSS";
@@ -796,6 +840,51 @@ public class MainActivity extends Activity {
         String stepSrc = ("SENSOR".equals(ss) || "STEP_COUNTER".equals(ss)
                 || "STEP_DETECTOR".equals(ss)) ? "传感器" : "估算";
         double kcal = live ? lastKcal : loadedData.calories();
+        int age = getSharedPreferences(PREF, MODE_PRIVATE).getInt("age_years", 30);
+
+        if (jump) {
+            // 跳绳：次数 / 用时 / 频次 / 心率 / 卡路里（与 GNSS 距离无关，室内无轨迹点也可显示）
+            int j = (live && lastJumps >= 0) ? lastJumps : loadedData.jumps;
+            int curRate = live ? lastCadence : 0;
+            int avgRate = (moving > 0 && j > 0) ? (int) Math.round(j * 60.0 / moving)
+                    : (live ? lastAvgCadence : loadedData.avgJumpRate());
+            int lapCount = live ? lastLapCount : loadedData.laps.size();
+            int curHr = live ? lastHr : 0;
+            int avgHrJ = live ? lastAvgHr : loadedData.avgHr();
+            int maxHrJ = live ? lastMaxHr : loadedData.maxHr();
+            StringBuilder sb = new StringBuilder();
+            sb.append("跳绳 · 次数 ").append(j).append(" 次")
+                    .append(" · 用时 ").append(Workout.formatHms(moving));
+            if (lapCount > 0) sb.append(" · 第 ").append(lapCount + 1).append(" 圈");
+            if (live && lastAutoPaused) sb.append(" · 自动暂停中");
+            sb.append('\n');
+            sb.append("平均频次 ").append(avgRate > 0 ? avgRate + " 次/分" : "--")
+                    .append(" · 当前频次 ").append(curRate > 0 ? curRate + " 次/分" : "--");
+            sb.append('\n');
+            if (curHr > 0 || avgHrJ > 0) {
+                sb.append("心率 ");
+                if (curHr > 0) {
+                    sb.append(curHr).append(" bpm（")
+                            .append(Workout.hrZoneLabel(Workout.hrZone(curHr, age))).append("）");
+                } else {
+                    sb.append("--");
+                }
+                if (avgHrJ > 0) sb.append(" · 平均 ").append(avgHrJ)
+                        .append(" · 最大 ").append(maxHrJ).append(" bpm");
+                sb.append(" · ");
+            }
+            sb.append("卡路里 ").append(String.format(java.util.Locale.US, "%.0f", kcal)).append(" kcal");
+            String goal = goalProgressText(type, 0, moving, kcal, j);
+            if (goal != null) sb.append(" · ").append(goal);
+            sb.append('\n');
+            sb.append(String.format(java.util.Locale.US,
+                    "海拔 %.1f m (%s) · 爬升 +%.1f m · 步数 %d(%s) · GPS %d / 北斗 %d · 轨迹点 %d",
+                    alt, src, gain, steps, stepSrc, mapView.gpsCount(), mapView.beidouCount(),
+                    loadedData.points.size()));
+            tvStats.setText(sb.toString());
+            return;
+        }
+
         double avgPace = Workout.avgPaceSecPerKm(moving, dist);
 
         if (!workout) {
@@ -818,7 +907,6 @@ public class MainActivity extends Activity {
         int maxHr = live ? lastMaxHr : loadedData.maxHr();
         int cad = live ? lastCadence : 0;
         int avgCad = live ? lastAvgCadence : loadedData.avgCadence();
-        int age = getSharedPreferences(PREF, MODE_PRIVATE).getInt("age_years", 30);
         StringBuilder sb = new StringBuilder();
         sb.append(Workout.label(type)).append(" · 距离 ").append(Workout.distanceText(dist))
                 .append(" · 用时 ").append(Workout.formatHms(dur))
@@ -847,7 +935,7 @@ public class MainActivity extends Activity {
             sb.append(" · ");
         }
         sb.append("卡路里 ").append(String.format(java.util.Locale.US, "%.0f", kcal)).append(" kcal");
-        String goal = goalProgressText(type, dist, moving, kcal);
+        String goal = goalProgressText(type, dist, moving, kcal, 0);
         if (goal != null) sb.append(" · ").append(goal);
         sb.append('\n');
         sb.append(String.format(java.util.Locale.US,
@@ -864,12 +952,19 @@ public class MainActivity extends Activity {
         lastCadence = 0; lastAvgCadence = 0;
         lastLapCount = 0;
         lastAutoPaused = false;
+        lastJumps = -1;
+        lastMovingS = -1;
     }
 
-    private String goalProgressText(String type, double dist, long moving, double kcal) {
+    private String goalProgressText(String type, double dist, long moving, double kcal, int jumps) {
         String gt = Workout.normalizeGoal(loadedData.goalType);
         double gv = loadedData.goalValue;
         if (gv <= 0 || Workout.GOAL_NONE.equals(gt)) return null;
+        if (Workout.GOAL_JUMPS.equals(gt)) {
+            int pct = (int) Math.min(100, jumps / gv * 100);
+            return "目标 " + String.format(java.util.Locale.US, "%.0f 次", gv) + "（" + pct + "%）"
+                    + (jumps >= gv ? " 已达成" : "");
+        }
         if (Workout.GOAL_DISTANCE.equals(gt)) {
             int pct = (int) Math.min(100, dist / (gv * 1000.0) * 100);
             return "目标 " + String.format(java.util.Locale.US, "%.1f km", gv) + "（" + pct + "%）"
@@ -1097,7 +1192,7 @@ public class MainActivity extends Activity {
                 + "1. 必须点「开始记录」才会采点；首次 GPS/北斗定位在室外开阔处约需 10–60 秒。\n"
                 + "2. 若原样日志中有 RAW_LOCATION_IN 但没有 RAW_LOCATION_ACCEPTED，看 DROPPED 行给出的精度原因。\n"
                 + "3. 若 SAVE_OK 路径在 Download/GPSHP/data，说明尚未授权「管理所有文件」，请点「存储授权」。\n"
-                + "4. 无气压计硬件的机型，海拔自动使用 GPS/北斗（误差约 5–15 m）；"
+                + "4. 无气压计机型：海拔自动使用 GPS/北斗/GLONASS/Galileo（误差约 5–15 m）；"
                 + "所有传感器的原始读数在日志 RAW_SENSOR / RAW_SENSOR_LIST 中。\n"
                 + "5. 蓝色箭头实时跟随本机电子罗盘（地磁+加速度）指向磁北，静止时也会随手机转向；"
                 + "若受磁场干扰偏斜，手持手机在空中画 8 字即可校准。";
@@ -1121,7 +1216,7 @@ public class MainActivity extends Activity {
                 + "  步数：STEP_COUNTER > STEP_DETECTOR > 距离/步幅估算；\n"
                 + "  海拔：气压计 > GPS/北斗海拔。\n"
                 + "· Android 10+ 计步需要「活动识别」权限，请点「授予计步权限」并在授予后重新开始记录。\n"
-                + "· 若本机没有气压计硬件，海拔自动走 GPS/北斗（误差约 5–15 m）。\n";
+                + "· 多传感器机型可同时读取光照 / 接近 / 温度 / 湿度等环境传感器；无气压计时海拔走 GNSS。\n";
     }
 
     private void showSensorPanel() {
@@ -1310,7 +1405,7 @@ public class MainActivity extends Activity {
             pendingBleScan = false;
             if (ok) {
                 Toast.makeText(this, "蓝牙权限已授予", Toast.LENGTH_SHORT).show();
-                openHrScanDialog(null);
+                openHrScanDialog(pendingHrBindingText);
             } else {
                 Toast.makeText(this, "未授予蓝牙权限，无法扫描心率设备（Android 12+ 需「附近的设备」）",
                         Toast.LENGTH_LONG).show();
@@ -1386,7 +1481,7 @@ public class MainActivity extends Activity {
                         } else if (which == 5) {
                             toggleMapMode();
                         } else if (which == 6) {
-                            openHrScanDialog(null);
+                            showHrDeviceDialog();
                         }
                     }
                 })
@@ -1613,15 +1708,16 @@ public class MainActivity extends Activity {
             fis.close();
             final GpshpData rec = GpshpData.parse(
                     new String(buf, 0, off, java.nio.charset.StandardCharsets.UTF_8));
-            if (rec.points == null || rec.points.size() < 2) {
+            if (rec.points == null || (rec.points.size() < 2 && !rec.hasJumpSession())) {
                 f.delete();
                 return;
             }
-            String msg = "检测到上次未正常结束（崩溃或被系统杀掉）前的轨迹：\n\n"
+            String msg = "检测到上次未正常结束（崩溃或被系统杀掉）前的记录：\n\n"
                     + rec.points.size() + " 个点 · "
                     + String.format(java.util.Locale.US, "%.0f m", rec.totalDistanceMeters())
+                    + (rec.hasJumpSession() ? " · 跳绳 " + rec.jumps + " 次" : "")
                     + " · " + rec.durationSeconds() + " 秒\n开始：" + rec.startTime
-                    + "\n\n是否恢复到地图并保存为 .data？";
+                    + "\n\n是否恢复并保存为 .data？";
             new AlertDialog.Builder(this)
                     .setTitle("恢复上次未保存轨迹")
                     .setMessage(msg)
@@ -1639,7 +1735,7 @@ public class MainActivity extends Activity {
                                 loadedData = rec;
                                 currentFileName = file;
                                 resetLiveStats();
-                                mapView.setTrack(loadedData, true);
+                                if (!rec.points.isEmpty()) mapView.setTrack(loadedData, true);
                                 mapView.setAccount(loadedData.accountName, loadedData.accountId);
                                 mapView.setSaveNotice("已恢复 " + file);
                                 tvStatus.setText("已恢复并保存：" + path);
@@ -1684,6 +1780,8 @@ public class MainActivity extends Activity {
             return "目标 " + String.format(java.util.Locale.US, "%.0f 分钟", value);
         if (Workout.GOAL_CALORIES.equals(type) && value > 0)
             return "目标 " + String.format(java.util.Locale.US, "%.0f kcal", value);
+        if (Workout.GOAL_JUMPS.equals(type) && value > 0)
+            return "目标 " + String.format(java.util.Locale.US, "%.0f 次", value);
         return "";
     }
 
@@ -1703,7 +1801,7 @@ public class MainActivity extends Activity {
         sv.addView(box);
 
         TextView tvTypeTitle = new TextView(this);
-        tvTypeTitle.setText("运动类型（跑步类，室外 GNSS 记录）");
+        tvTypeTitle.setText("运动类型（跑步类 + 跳绳；跑步/快走/冲刺为室外 GNSS 记录，跳绳室内外均可）");
         tvTypeTitle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
         tvTypeTitle.setTextColor(Color.parseColor("#616161"));
         box.addView(tvTypeTitle);
@@ -1720,6 +1818,7 @@ public class MainActivity extends Activity {
             else if (Workout.WALK.equals(types[i])) label += "（每 1 km 自动计圈）";
             else if (Workout.TRAIL.equals(types[i])) label += "（越野，每 1 km 自动计圈）";
             else if (Workout.SPRINT.equals(types[i])) label += "（每 400 m 自动计圈）";
+            else if (Workout.JUMP.equals(types[i])) label += "（自动计次数 / 频次，室内无 GPS 也能记）";
             rbs[i].setText(label);
             rbs[i].setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             rg.addView(rbs[i]);
@@ -1728,7 +1827,7 @@ public class MainActivity extends Activity {
         box.addView(rg);
 
         TextView tvGoalTitle = new TextView(this);
-        tvGoalTitle.setText("目标（可全部留空；同时填写时按 距离 > 时间 > 卡路里 生效）");
+        tvGoalTitle.setText("目标（可全部留空；跳绳按 次数 > 时间 > 卡路里 生效，其他运动按 距离 > 时间 > 卡路里 生效）");
         tvGoalTitle.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
         tvGoalTitle.setTextColor(Color.parseColor("#616161"));
         tvGoalTitle.setPadding(0, dp(8), 0, 0);
@@ -1752,11 +1851,18 @@ public class MainActivity extends Activity {
         etGoalKcal.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         box.addView(etGoalKcal);
 
+        final EditText etGoalJumps = new EditText(this);
+        etGoalJumps.setHint("次数目标（跳绳用，如 1000 次）");
+        etGoalJumps.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        etGoalJumps.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        box.addView(etGoalJumps);
+
         String gt = Workout.normalizeGoal(sp.getString("goal_type", Workout.GOAL_NONE));
         float gv = sp.getFloat("goal_value", 0f);
         if (Workout.GOAL_DISTANCE.equals(gt) && gv > 0) etGoalKm.setText(fmtNum(gv));
         else if (Workout.GOAL_TIME.equals(gt) && gv > 0) etGoalMin.setText(fmtNum(gv));
         else if (Workout.GOAL_CALORIES.equals(gt) && gv > 0) etGoalKcal.setText(fmtNum(gv));
+        else if (Workout.GOAL_JUMPS.equals(gt) && gv > 0) etGoalJumps.setText(fmtNum(gv));
 
         LinearLayout wa = new LinearLayout(this);
         wa.setOrientation(LinearLayout.HORIZONTAL);
@@ -1802,18 +1908,18 @@ public class MainActivity extends Activity {
         }));
         hrRow.addView(miniButton("解除绑定", new View.OnClickListener() {
             @Override public void onClick(View v) {
-                sp.edit().remove("hr_device_address").remove("hr_device_name").apply();
-                updateHrBindingText(tvHr);
-                if (tracking) startService(new Intent(MainActivity.this, TrackService.class)
-                        .setAction(TrackService.ACTION_HR_RECONNECT));
-                Toast.makeText(MainActivity.this, "已解除心率设备绑定", Toast.LENGTH_SHORT).show();
+                boolean had = clearHrBinding(tvHr);
+                Toast.makeText(MainActivity.this,
+                        had ? "已解除心率设备绑定" : "当前未绑定任何设备",
+                        Toast.LENGTH_SHORT).show();
             }
         }));
         box.addView(hrRow);
 
         TextView tvHint = new TextView(this);
-        tvHint.setText("· 心率设备需支持标准 BLE「心率广播」（心率带，或 Garmin / Polar / Coros / 部分华为小米等开启心率广播的运动手表/手环）；开始运动后自动连接，断线自动重连。\n"
+        tvHint.setText("· 心率设备需支持标准 BLE「心率广播」（心率带，或 Garmin / Polar / Coros / 部分华为小米等开启心率广播的运动手表/手环）；扫描后点选设备并确认才会绑定，开始运动后自动连接，断线自动重连。\n"
                 + "· 没有计步传感器时步频按速度估算；卡路里按体重与运动距离/速度估算。\n"
+                + "· 跳绳：手机放口袋或手持均可，用加速度计峰值估次数与频次；室内无 GPS 也能记录，停止后保存为不含轨迹点的 .data。\n"
                 + "· 开始运动将开启一条新记录，不会追加到已加载的历史记录。");
         tvHint.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
         tvHint.setTextColor(Color.parseColor("#757575"));
@@ -1837,9 +1943,16 @@ public class MainActivity extends Activity {
                         double km = parseDouble(etGoalKm.getText().toString());
                         double min = parseDouble(etGoalMin.getText().toString());
                         double kcal = parseDouble(etGoalKcal.getText().toString());
-                        if (km > 0 && km < 1000) { goalType = Workout.GOAL_DISTANCE; goalValue = (float) km; }
-                        else if (min > 0 && min < 10000) { goalType = Workout.GOAL_TIME; goalValue = (float) min; }
-                        else if (kcal > 0 && kcal < 100000) { goalType = Workout.GOAL_CALORIES; goalValue = (float) kcal; }
+                        double jumpsGoal = parseDouble(etGoalJumps.getText().toString());
+                        if (Workout.JUMP.equals(type)) {
+                            if (jumpsGoal > 0 && jumpsGoal < 100000) { goalType = Workout.GOAL_JUMPS; goalValue = (float) jumpsGoal; }
+                            else if (min > 0 && min < 10000) { goalType = Workout.GOAL_TIME; goalValue = (float) min; }
+                            else if (kcal > 0 && kcal < 100000) { goalType = Workout.GOAL_CALORIES; goalValue = (float) kcal; }
+                        } else {
+                            if (km > 0 && km < 1000) { goalType = Workout.GOAL_DISTANCE; goalValue = (float) km; }
+                            else if (min > 0 && min < 10000) { goalType = Workout.GOAL_TIME; goalValue = (float) min; }
+                            else if (kcal > 0 && kcal < 100000) { goalType = Workout.GOAL_CALORIES; goalValue = (float) kcal; }
+                        }
                         float weight = (float) Workout.weightOrDefault(parseDouble(etWeight.getText().toString()));
                         int age = (int) parseDouble(etAge.getText().toString());
                         if (age < 10 || age > 100) age = 30;
@@ -1895,19 +2008,125 @@ public class MainActivity extends Activity {
                 Toast.LENGTH_LONG).show();
     }
 
+    /** 清理无效或 v1.7.0 遗留的「未命名设备」可疑绑定：没有明确绑定就绝不显示已绑定。 */
+    private void sanitizeHrBinding(SharedPreferences sp) {
+        if (sp == null) return;
+        String addr = sp.getString("hr_device_address", "");
+        String name = sp.getString("hr_device_name", "");
+        if (addr == null || addr.trim().isEmpty()) {
+            if (sp.contains("hr_device_address") || sp.contains("hr_device_name")) {
+                sp.edit().remove("hr_device_address").remove("hr_device_name").apply();
+            }
+            return;
+        }
+        if (!sp.getBoolean("hr_binding_health_v171", false)) {
+            sp.edit().putBoolean("hr_binding_health_v171", true).apply();
+            boolean unnamed = name == null || name.trim().isEmpty()
+                    || BleHrClient.UNNAMED_DEVICE.equals(name.trim());
+            if (!BleHrClient.isValidAddress(addr) || unnamed) {
+                sp.edit().remove("hr_device_address").remove("hr_device_name").apply();
+                RawLogger.write(this, "EVENT", "BLE_HR_BINDING_CLEARED|reason=LEGACY_UNNAMED_OR_INVALID|addr=" + addr);
+                return;
+            }
+        }
+        if (!BleHrClient.isValidAddress(addr)) {
+            sp.edit().remove("hr_device_address").remove("hr_device_name").apply();
+        }
+    }
+
+    private String hrBindingSummary() {
+        SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        String addr = sp.getString("hr_device_address", "");
+        String name = sp.getString("hr_device_name", "");
+        if (!BleHrClient.isValidAddress(addr)) return "当前未绑定任何设备";
+        if (name == null || name.trim().isEmpty() || BleHrClient.UNNAMED_DEVICE.equals(name.trim())) {
+            return "已绑定未命名设备（" + addr + "）";
+        }
+        return "已绑定 " + name.trim() + "（" + addr + "）";
+    }
+
+    /** 解除绑定；返回之前是否确实绑定了设备，未绑定时不谎报「已解除」。 */
+    private boolean clearHrBinding(TextView bindingText) {
+        SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
+        String addr = sp.getString("hr_device_address", "");
+        boolean had = BleHrClient.isValidAddress(addr);
+        sp.edit().remove("hr_device_address").remove("hr_device_name").apply();
+        if (bindingText != null) updateHrBindingText(bindingText);
+        if (had) {
+            RawLogger.write(this, "EVENT", "BLE_HR_UNBOUND|address=" + addr);
+            if (tracking) {
+                startService(new Intent(MainActivity.this, TrackService.class)
+                        .setAction(TrackService.ACTION_HR_RECONNECT));
+            }
+        }
+        return had;
+    }
+
+    private void bindHrDevice(String addr, String name, TextView bindingText) {
+        if (!BleHrClient.isValidAddress(addr)) {
+            Toast.makeText(this, "设备地址无效，未绑定", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String n = name == null ? "" : name.trim();
+        getSharedPreferences(PREF, MODE_PRIVATE).edit()
+                .putString("hr_device_address", addr)
+                .putString("hr_device_name", n).apply();
+        if (bindingText != null) updateHrBindingText(bindingText);
+        RawLogger.write(this, "EVENT", "BLE_HR_BOUND|name=" + n + "|address=" + addr);
+        Toast.makeText(this, "已绑定 " + (n.isEmpty() || BleHrClient.UNNAMED_DEVICE.equals(n) ? addr : n)
+                + "，开始运动后自动连接", Toast.LENGTH_LONG).show();
+        if (tracking) {
+            startService(new Intent(MainActivity.this, TrackService.class)
+                    .setAction(TrackService.ACTION_HR_RECONNECT));
+        }
+    }
+
     private void updateHrBindingText(TextView tv) {
         if (tv == null) return;
         SharedPreferences sp = getSharedPreferences(PREF, MODE_PRIVATE);
         String addr = sp.getString("hr_device_address", "");
         String name = sp.getString("hr_device_name", "");
-        tv.setText(addr.isEmpty() ? "心率设备：未绑定（可选；不绑定则仅用手机 GPS + 传感器）"
-                : "心率设备：已绑定 " + (name.isEmpty() ? addr : name + "（" + addr + "）"));
+        if (!BleHrClient.isValidAddress(addr)) {
+            if (!TextUtils.isEmpty(addr) || sp.contains("hr_device_name")) {
+                sp.edit().remove("hr_device_address").remove("hr_device_name").apply();
+            }
+            tv.setText("心率设备：未绑定（当前没有绑定任何设备；可选）");
+            return;
+        }
+        String shown = (name == null || name.trim().isEmpty())
+                ? BleHrClient.UNNAMED_DEVICE : name.trim();
+        tv.setText("心率设备：已绑定 " + shown + "（" + addr + "）\n如不是你的设备，请点「解除绑定」");
     }
 
-    /** 扫描附近广播标准心率服务的 BLE 设备并绑定（仅前台扫描 10 秒）。 */
+    /** 更多功能 → 心率设备：先展示绑定状态与操作入口，避免一打开就直接进入扫描误触绑定。 */
+    private void showHrDeviceDialog() {
+        final TextView status = new TextView(this);
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        status.setPadding(dp(20), dp(12), dp(20), dp(8));
+        updateHrBindingText(status);
+        new AlertDialog.Builder(this)
+                .setTitle("心率设备（BLE 手环 / 手表 / 心率带）")
+                .setView(status)
+                .setPositiveButton("扫描并绑定", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { openHrScanDialog(null); }
+                })
+                .setNeutralButton("解除绑定", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        boolean had = clearHrBinding(null);
+                        Toast.makeText(MainActivity.this,
+                                had ? "已解除心率设备绑定" : "当前未绑定任何设备",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    /** 扫描附近广播标准心率服务的 BLE 设备并绑定（仅前台扫描 10 秒；点选设备后需再次确认才会绑定）。 */
     private void openHrScanDialog(final TextView bindingText) {
         if (!BleHrClient.hasPermissions(this)) {
             pendingBleScan = true;
+            pendingHrBindingText = bindingText;
             requestPermissions(BleHrClient.requiredPermissions(), REQ_BLE_PERMS);
             return;
         }
@@ -1938,7 +2157,9 @@ public class MainActivity extends Activity {
                 if (addrs.contains(address)) return;
                 addrs.add(address);
                 names.add(name);
-                adapter.add(name + "\n" + address + " · 信号 " + rssi + " dBm");
+                String shownName = BleHrClient.UNNAMED_DEVICE.equals(name)
+                        ? name + "（无广播名，请谨慎绑定）" : name;
+                adapter.add(shownName + "\n" + address + " · 信号 " + rssi + " dBm");
             }
             @Override public void onState(String state, boolean connected) {
                 if (!TextUtils.isEmpty(state)) tvStatus.setText("心率设备：" + state);
@@ -1946,32 +2167,34 @@ public class MainActivity extends Activity {
             @Override public void onHeartRate(int bpm) { }
         });
         final AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("扫描心率设备（支持「心率广播」的手环 / 手表 / 心率带）")
+                .setTitle("扫描心率设备 · " + hrBindingSummary() + "（点选后需确认）")
                 .setAdapter(adapter, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) {
                         if (which < 0 || which >= addrs.size()) return;
-                        String addr = addrs.get(which);
-                        String name = names.get(which);
-                        getSharedPreferences(PREF, MODE_PRIVATE).edit()
-                                .putString("hr_device_address", addr)
-                                .putString("hr_device_name", name).apply();
-                        if (bindingText != null) updateHrBindingText(bindingText);
-                        RawLogger.write(MainActivity.this, "EVENT", "BLE_HR_BOUND|name=" + name + "|address=" + addr);
-                        Toast.makeText(MainActivity.this, "已绑定 " + name + "，开始运动后自动连接",
-                                Toast.LENGTH_LONG).show();
-                        if (tracking) {
-                            startService(new Intent(MainActivity.this, TrackService.class)
-                                    .setAction(TrackService.ACTION_HR_RECONNECT));
-                        }
+                        final String addr = addrs.get(which);
+                        final String name = names.get(which);
+                        final String shownName = BleHrClient.UNNAMED_DEVICE.equals(name)
+                                ? name + "（无广播名）" : name;
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("确认绑定心率设备")
+                                .setMessage("设备：" + shownName + "\n地址：" + addr
+                                        + "\n\n如果不是你的手环 / 手表 / 心率带，请点「取消」，不会绑定。")
+                                .setPositiveButton("绑定该设备", new DialogInterface.OnClickListener() {
+                                    @Override public void onClick(DialogInterface dd, int ww) {
+                                        bindHrDevice(addr, name, bindingText);
+                                    }
+                                })
+                                .setNegativeButton("取消", null)
+                                .show();
                     }
                 })
                 .setNegativeButton("停止扫描", null)
                 .setNeutralButton("解除绑定", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) {
-                        getSharedPreferences(PREF, MODE_PRIVATE).edit()
-                                .remove("hr_device_address").remove("hr_device_name").apply();
-                        if (bindingText != null) updateHrBindingText(bindingText);
-                        Toast.makeText(MainActivity.this, "已解除心率设备绑定", Toast.LENGTH_SHORT).show();
+                        boolean had = clearHrBinding(bindingText);
+                        Toast.makeText(MainActivity.this,
+                                had ? "已解除心率设备绑定" : "当前未绑定任何设备",
+                                Toast.LENGTH_SHORT).show();
                     }
                 })
                 .create();
@@ -1987,7 +2210,7 @@ public class MainActivity extends Activity {
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
             @Override public void run() {
                 if (scanClient != null) { try { scanClient.stopScan(); } catch (Throwable ignored) { } }
-                if (dlg.isShowing()) dlg.setTitle("扫描已停止（点击设备即可绑定；没找到请在手环/手表上开启「心率广播」）");
+                if (dlg.isShowing()) dlg.setTitle("扫描已停止（点选设备并确认即可绑定；没找到请开启手环/手表「心率广播」）");
             }
         }, 10000);
     }

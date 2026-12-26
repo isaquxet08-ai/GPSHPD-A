@@ -15,15 +15,17 @@ public class Workout {
     public static final String CYCLING = "CYCLING";
     public static final String TRAIL = "TRAIL";
     public static final String SPRINT = "SPRINT";
-    /** 运动模式选择界面显示的类型（以室外跑步类为主）。 */
-    public static final String[] TYPES = {FREE, RUN, WALK, TRAIL, SPRINT};
+    public static final String JUMP = "JUMP";
+    /** 运动模式选择界面显示的类型（跑步类为主 + 跳绳）。 */
+    public static final String[] TYPES = {FREE, RUN, WALK, TRAIL, SPRINT, JUMP};
     /** 所有可识别的类型（含保留的 HIKING / CYCLING，用于兼容旧数据与统计）。 */
-    private static final String[] ALL_TYPES = {FREE, RUN, WALK, HIKING, CYCLING, TRAIL, SPRINT};
+    private static final String[] ALL_TYPES = {FREE, RUN, WALK, HIKING, CYCLING, TRAIL, SPRINT, JUMP};
 
     public static final String GOAL_NONE = "NONE";
     public static final String GOAL_DISTANCE = "DISTANCE";
     public static final String GOAL_TIME = "TIME";
     public static final String GOAL_CALORIES = "CALORIES";
+    public static final String GOAL_JUMPS = "JUMPS";
 
     public static String normalizeType(String type) {
         if (type == null) return FREE;
@@ -35,6 +37,7 @@ public class Workout {
         if (GOAL_DISTANCE.equalsIgnoreCase(goal)) return GOAL_DISTANCE;
         if (GOAL_TIME.equalsIgnoreCase(goal)) return GOAL_TIME;
         if (GOAL_CALORIES.equalsIgnoreCase(goal)) return GOAL_CALORIES;
+        if (GOAL_JUMPS.equalsIgnoreCase(goal)) return GOAL_JUMPS;
         return GOAL_NONE;
     }
 
@@ -46,6 +49,7 @@ public class Workout {
             case CYCLING: return "骑行";
             case TRAIL: return "越野跑";
             case SPRINT: return "冲刺/间歇";
+            case JUMP: return "跳绳";
             default: return "自由记录";
         }
     }
@@ -59,7 +63,11 @@ public class Workout {
         return CYCLING.equals(normalizeType(type));
     }
 
-    /** 自动计圈距离（米）：跑步/快走/徒步 1 km，骑行 5 km，冲刺/间歇 400 m，自由记录不计圈。 */
+    public static boolean isJump(String type) {
+        return JUMP.equals(normalizeType(type));
+    }
+
+    /** 自动计圈距离（米）：跑步/快走/徒步 1 km，骑行 5 km，冲刺/间歇 400 m，跳绳/自由记录不计距离圈。 */
     public static int lapDistanceMeters(String type) {
         switch (normalizeType(type)) {
             case CYCLING: return 5000;
@@ -75,6 +83,7 @@ public class Workout {
         if (t.equals(RUN) || t.equals(TRAIL)) return speedMps >= 3.0 ? 1.05 : 0.85;
         if (t.equals(SPRINT)) return 1.25;
         if (t.equals(WALK) || t.equals(HIKING)) return 0.68;
+        if (t.equals(JUMP)) return 0.0;
         return 0.72;
     }
 
@@ -166,12 +175,54 @@ public class Workout {
      */
     public static double estimateCalories(String type, List<TrackPoint> pts, double weightKg) {
         if (pts == null || pts.size() < 2) return 0;
+        String t = normalizeType(type);
+        double w = weightOrDefault(weightKg);
         double kcal = 0;
         for (int i = 1; i < pts.size(); i++) {
             TrackPoint a = pts.get(i - 1), b = pts.get(i);
-            kcal += segmentCalories(type, b.time - a.time, TrackPoint.distanceMeters(a, b), weightKg);
+            long dt = b.time - a.time;
+            if (JUMP.equals(t)) {
+                // 跳绳：优先用各点记录的频次（次/分）按 MET 估算；总量由 GpshpData.calories 用 JUMPS 精确计算
+                if (dt > 200 && dt <= 30000 && b.cadence >= 30 && b.cadence <= 260) {
+                    kcal += jumpMet(b.cadence) * 3.5 * w / 200.0 * (dt / 60000.0);
+                }
+                continue;
+            }
+            kcal += segmentCalories(t, dt, TrackPoint.distanceMeters(a, b), weightKg);
         }
         return kcal;
+    }
+
+    /** 跳绳 MET：慢速（<100 次/分）8.8，中速（100–120）11.8，快速（120–140）12.3，极快 ≥140 12.6，很慢 <60 按 7.0。 */
+    public static double jumpMet(double jumpsPerMinute) {
+        if (!(jumpsPerMinute > 0)) return 0;
+        if (jumpsPerMinute < 60) return 7.0;
+        if (jumpsPerMinute < 100) return 8.8;
+        if (jumpsPerMinute < 120) return 11.8;
+        if (jumpsPerMinute < 140) return 12.3;
+        return 12.6;
+    }
+
+    /** 单段跳绳卡路里（千卡）：按该段次数与时长换算频次/MET，跳过异常时间空档。 */
+    public static double segmentJumpCalories(int jumps, long dtMs, double weightKg) {
+        if (jumps <= 0 || dtMs <= 200 || dtMs > 30000) return 0;
+        double w = weightOrDefault(weightKg);
+        double rate = jumps * 60000.0 / dtMs;
+        return jumpMet(rate) * 3.5 * w / 200.0 * (dtMs / 60000.0);
+    }
+
+    /** 整次跳绳卡路里（千卡）：按总次数与运动用时计算平均频次后套用 MET。 */
+    public static double jumpCalories(int jumps, long seconds, double weightKg) {
+        if (jumps <= 0 || seconds <= 0) return 0;
+        double w = weightOrDefault(weightKg);
+        double rate = jumps * 60.0 / seconds;
+        return jumpMet(rate) * 3.5 * w / 200.0 * (seconds / 60.0);
+    }
+
+    /** 平均每分钟跳绳次数（次/分）。 */
+    public static int averageJumpRate(int jumps, long seconds) {
+        if (jumps <= 0 || seconds <= 0) return 0;
+        return (int) Math.round(jumps * 60.0 / seconds);
     }
 
     /** 单段卡路里（千卡），供累计计算与整体估算共用；自动跳过暂停造成的大时间空档。 */
@@ -179,6 +230,7 @@ public class Workout {
         if (dtMs <= 200 || dtMs > 30000 || !(d > 0) || d > 200) return 0;
         double w = weightOrDefault(weightKg);
         String t = normalizeType(type);
+        if (JUMP.equals(t)) return 0; // 跳绳卡路里按次数/频次计算，与位移无关
         double speed = d / (dtMs / 1000.0);
         double km = d / 1000.0;
         if (RUN.equals(t) || TRAIL.equals(t) || SPRINT.equals(t)) {

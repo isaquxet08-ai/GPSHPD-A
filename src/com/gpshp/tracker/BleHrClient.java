@@ -36,6 +36,9 @@ public class BleHrClient {
         void onHeartRate(int bpm);
     }
 
+    /** 扫描不到广播名时使用的占位名（不代表已绑定）。 */
+    public static final String UNNAMED_DEVICE = "未命名设备";
+
     public static final UUID HR_SERVICE = UUID.fromString("0000180d-0000-1000-8000-00805f9b34fb");
     public static final UUID HR_MEASUREMENT = UUID.fromString("00002a37-0000-1000-8000-00805f9b34fb");
     public static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
@@ -72,6 +75,22 @@ public class BleHrClient {
     }
 
     public boolean isScanning() { return scanning; }
+
+    /** 校验绑定的蓝牙地址是否为标准 MAC（XX:XX:XX:XX:XX:XX），空值/损坏值一律视为未绑定。 */
+    public static boolean isValidAddress(String address) {
+        if (address == null) return false;
+        String a = address.trim();
+        if (a.length() != 17) return false;
+        for (int i = 0; i < 17; i++) {
+            char c = a.charAt(i);
+            if (i % 3 == 2) {
+                if (c != ':') return false;
+            } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+                return false;
+            }
+        }
+        return !"00:00:00:00:00:00".equals(a);
+    }
 
     public boolean isConnected() { return connected; }
 
@@ -137,7 +156,7 @@ public class BleHrClient {
                 if (name == null || name.trim().isEmpty()) {
                     try { name = dev.getName(); } catch (Throwable ignored) { }
                 }
-                if (name == null || name.trim().isEmpty()) name = "未命名设备";
+                if (name == null || name.trim().isEmpty()) name = UNNAMED_DEVICE;
                 final String finalName = name.trim();
                 final int rssi = result.getRssi();
                 main.post(new Runnable() {

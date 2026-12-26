@@ -117,6 +117,7 @@ public class TrackExporter {
         if (Workout.WALK.equals(t)) return "walking";
         if (Workout.HIKING.equals(t)) return "hiking";
         if (Workout.CYCLING.equals(t)) return "cycling";
+        if (Workout.JUMP.equals(t)) return "jump_rope";
         return "walking";
     }
 

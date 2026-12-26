@@ -688,12 +688,20 @@ public class TileMapView extends View {
         value.setTextSize(44f);
         value.setFakeBoldText(true);
         String kcalStr = String.format(java.util.Locale.US, "%.0f kcal", data.calories());
-        String[] labels = workout
-                ? new String[]{"总距离", "运动用时", "平均配速", "卡路里"}
-                : new String[]{"总距离", "用时", "平均配速", "轨迹点数"};
-        String[] values = workout
-                ? new String[]{distStr, movingStr, pace, kcalStr}
-                : new String[]{distStr, durStr, pace, String.valueOf(pts.size())};
+        boolean jump = Workout.isJump(data.workoutType);
+        String[] labels;
+        String[] values;
+        if (jump) {
+            labels = new String[]{"跳绳次数", "运动用时", "平均频次", "卡路里"};
+            values = new String[]{data.jumps + " 次", movingStr,
+                    data.avgJumpRate() + " 次/分", kcalStr};
+        } else if (workout) {
+            labels = new String[]{"总距离", "运动用时", "平均配速", "卡路里"};
+            values = new String[]{distStr, movingStr, pace, kcalStr};
+        } else {
+            labels = new String[]{"总距离", "用时", "平均配速", "轨迹点数"};
+            values = new String[]{distStr, durStr, pace, String.valueOf(pts.size())};
+        }
         for (int i = 0; i < 4; i++) {
             float x = 56 + i * 252;
             canvas.drawText(labels[i], x, by + 80, label);
@@ -710,14 +718,22 @@ public class TileMapView extends View {
         double curAlt = data.hasAltitudeData() ? pts.get(pts.size() - 1).alt : 0;
         String stepSrc = ("SENSOR".equals(data.stepSource) || "STEP_COUNTER".equals(data.stepSource)
                 || "STEP_DETECTOR".equals(data.stepSource)) ? "传感器" : "估算";
-        String typeLine = workout
+        String typeLine = jump
+                ? "运动 跳绳"
+                        + (data.avgJumpRate() > 0 ? " · 平均频次 " + data.avgJumpRate() + " 次/分" : "")
+                        + (data.avgHr() > 0 ? " · 心率 均" + data.avgHr() + "/最大" + data.maxHr() : "")
+                : workout
                 ? "运动 " + Workout.label(data.workoutType)
                         + (data.avgCadence() > 0 ? " · 步频 " + data.avgCadence() + " spm" : "")
                         + (data.avgHr() > 0 ? " · 心率 均" + data.avgHr() + "/最大" + data.maxHr() : "")
                 : "定位来源：GPS / 北斗 / 网络（免费） · 红线为行走轨迹";
         canvas.drawText(typeLine, 56, by + 285, foot);
         foot.setTextSize(workout ? 21f : 24f);
-        canvas.drawText(workout
+        canvas.drawText(jump
+                ? String.format(java.util.Locale.US,
+                        "跳绳 %d 次 · 卡路里 %.0f kcal · 海拔 %.1f m（%s） · 爬升 +%.1f m",
+                        data.jumps, data.calories(), curAlt, altSrc, data.altitudeGainMeters())
+                : workout
                 ? String.format(java.util.Locale.US,
                         "卡路里 %.0f kcal · 海拔 %.1f m（%s） · 爬升 +%.1f m · 步数 %d（%s）",
                         data.calories(), curAlt, altSrc, data.altitudeGainMeters(), data.steps, stepSrc)
