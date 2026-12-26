@@ -1,6 +1,7 @@
 package com.gpshp.tracker;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -127,10 +128,16 @@ public class TileMapView extends View {
     private double companionDistM = -1;
     private String companionRange = "";
     private float bearing = 0f;
+    private static final String PREF_STATE = "gpshp_state";
+    private static final String KEY_LAST_FIX_LAT = "last_fix_lat";
+    private static final String KEY_LAST_FIX_LON = "last_fix_lon";
+    /** 默认中心仍为北京；若本机有上次定位记录，init() 会改用它，避免冷启动总是先看到北京。 */
     private double centerLat = 39.9042;
     private double centerLon = 116.4074;
     private int zoom = 13;
     private boolean follow = true;
+    /** v1.8.2 首次定位前的持久提示：定位成功后由 appendPoint/setLocation 自动清除。 */
+    private String locatingHint = "";
 
     private String accountName = "GPSHP 用户";
     private String accountId = "";
@@ -155,6 +162,40 @@ public class TileMapView extends View {
     private void init() {
         setBackgroundColor(Color.parseColor("#EAEFF3"));
         setClickable(true);
+        // v1.8.2 冷启动默认中心：优先上次最后定位位置，没有记录时才回退北京
+        try {
+            SharedPreferences sp = getContext().getSharedPreferences(PREF_STATE, Context.MODE_PRIVATE);
+            double lat = parseDouble(sp.getString(KEY_LAST_FIX_LAT, ""), Double.NaN);
+            double lon = parseDouble(sp.getString(KEY_LAST_FIX_LON, ""), Double.NaN);
+            if (isValidGeo(lat, lon)) {
+                centerLat = lat;
+                centerLon = lon;
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    /** 经纬度是否合法（用于上次定位与默认中心校验）。 */
+    public static boolean isValidGeo(double lat, double lon) {
+        return !Double.isNaN(lat) && !Double.isNaN(lon)
+                && !Double.isInfinite(lat) && !Double.isInfinite(lon)
+                && lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0;
+    }
+
+    private static double parseDouble(String s, double fallback) {
+        if (s == null || s.length() == 0) return fallback;
+        try { return Double.parseDouble(s); } catch (Throwable t) { return fallback; }
+    }
+
+    /** 记住最后一次有效定位（只存本机 SharedPreferences，不联网、不写 .data 以外任何地方）。 */
+    public static void saveLastFix(Context ctx, double lat, double lon) {
+        if (ctx == null || !isValidGeo(lat, lon)) return;
+        try {
+            ctx.getApplicationContext().getSharedPreferences(PREF_STATE, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_LAST_FIX_LAT, Double.toString(lat))
+                    .putString(KEY_LAST_FIX_LON, Double.toString(lon))
+                    .apply();
+        } catch (Throwable ignored) { }
     }
 
     public void setTrack(GpshpData data) { setTrack(data, false); }
@@ -209,6 +250,7 @@ public class TileMapView extends View {
         points.add(p);
         currentLocation = p;
         bearing = newBearing;
+        locatingHint = "";
         if (autoCenter && follow) centerOn(p.lat, p.lon, false);
         invalidate();
     }
@@ -216,6 +258,7 @@ public class TileMapView extends View {
     public void clearTrack() {
         points.clear();
         clearHrCompanionInternal();
+        locatingHint = "";
         cachedPathZoom = -1;
         cachedPathSize = -1;
         cachedLastLat = Double.NaN;
@@ -275,7 +318,10 @@ public class TileMapView extends View {
     public void setLocation(TrackPoint p, float bearing, boolean autoCenter) {
         this.currentLocation = p;
         this.bearing = bearing;
-        if (p != null && autoCenter && follow) centerOn(p.lat, p.lon, false);
+        if (p != null) {
+            locatingHint = "";
+            if (autoCenter && follow) centerOn(p.lat, p.lon, false);
+        }
         invalidate();
     }
 
@@ -314,9 +360,12 @@ public class TileMapView extends View {
     }
     public float getReplayFraction() { return replayFraction; }
 
-    /** 预缓存当前视图及其周边 OSM 瓦片到磁盘（radius 为瓦片半径），返回计划下载数量。 */
+    /**
+     * 手动预缓存当前区域周边瓦片到磁盘（radius 为每级瓦片半径）。
+     * v1.8.2 起：正常缩放时下载周边 Z3–Z19 全部缩放级别；国家 / 大陆级缩放只下载当前级别。
+     */
     public int startPrecache(int radiusTiles) {
-        int z = Math.max(12, Math.min(18, zoom));
+        int z = TilePlan.clampZoom(zoom);
         return TileCache.precache(z, centerLat, centerLon, Math.max(1, radiusTiles));
     }
 
@@ -353,6 +402,24 @@ public class TileMapView extends View {
         this.noticeUntil = System.currentTimeMillis() + 6000;
         this.highlightInfo = true;
         invalidate();
+    }
+
+    /** v1.8.2 首次定位前持续显示“正在搜索卫星，定位后自动跳转”，首个定位点到达后自动消失。 */
+    public void setLocatingHint(String text) {
+        this.locatingHint = text == null ? "" : text;
+        invalidate();
+    }
+
+    private String activeNotice() {
+        long now = System.currentTimeMillis();
+        if (now < noticeUntil && saveNotice != null && saveNotice.length() > 0) return saveNotice;
+        return locatingHint == null ? "" : locatingHint;
+    }
+
+    private boolean isNoticeHighlighted() {
+        long now = System.currentTimeMillis();
+        return (highlightInfo && now < noticeUntil)
+                || (locatingHint != null && locatingHint.length() > 0);
     }
 
     public void centerOn(double lat, double lon, boolean refresh) {
@@ -436,16 +503,14 @@ public class TileMapView extends View {
             render(canvas, w, h, shown, centerLat, centerLon, zoom,
                     currentLocation, bearing, true, accountName, accountId,
                     gpsSats, beidouSats, providerText,
-                    System.currentTimeMillis() < noticeUntil ? saveNotice : "",
-                    highlightInfo && System.currentTimeMillis() < noticeUntil,
+                    activeNotice(), isNoticeHighlighted(),
                     null, 0, 0, speedColorMode);
             return;
         }
         render(canvas, w, h, points, centerLat, centerLon, zoom,
                 currentLocation, bearing, true, accountName, accountId,
                 gpsSats, beidouSats, providerText,
-                System.currentTimeMillis() < noticeUntil ? saveNotice : "",
-                highlightInfo && System.currentTimeMillis() < noticeUntil,
+                activeNotice(), isNoticeHighlighted(),
                 worldPath, pathBaseX, pathBaseY, speedColorMode);
         // v1.7.2 绑定设备的黄色箭头（仅实时屏幕显示，不进入活动图导出）
         if (companionConnected && currentLocation != null) {
@@ -643,9 +708,11 @@ public class TileMapView extends View {
         String head = accName + (accId != null && accId.length() > 0 ? "  [" + accId + "]" : "");
 
         float pad = 18f, line = 29f;
+        float noticeW = (saveNotice != null && saveNotice.length() > 0) ? sub.measureText(saveNotice) : 0f;
         float boxW = Math.min(w - 28f, Math.max(330f,
                 Math.max(title.measureText(head),
                         Math.max(info.measureText(latLon), info.measureText(subLine))) + pad * 2));
+        if (noticeW + pad * 2 > boxW) boxW = Math.min(w - 28f, noticeW + pad * 2);
         float boxH = (saveNotice != null && saveNotice.length() > 0) ? pad * 2 + line * 4 : pad * 2 + line * 3;
         float bx = w - boxW - 14f, by = 14f;
         RectF rect = new RectF(bx, by, bx + boxW, by + boxH);
@@ -1129,16 +1196,12 @@ public class TileMapView extends View {
             catch (Throwable t) { synchronized (LOCK) { LOADING.remove(pk); } }
         }
 
-        /** 当前视图及周边 radius 圈瓦片预缓存到磁盘（已存在的跳过），返回待下载数量；-1 表示已在缓存中，-2 无磁盘目录。 */
-        static int precache(int z, double lat, double lon, int radius) {
-            if (PC_RUNNING) return -1;
-            final int mode = MODE;
-            File dir = diskDir(mode);
-            if (dir == null) return -2;
+        /** 把某个缩放级别中心 ±radius 圈内缺失的瓦片加入待下载列表（元素为 {z, x, y}）。 */
+        private static void addAroundTiles(int mode, int z, double lat, double lon,
+                                           int radius, File dir, List<int[]> todo) {
             int n = 1 << z;
             int cx = (int) Math.floor(TileMapView.worldX(lon, z) / TILE);
             int cy = (int) Math.floor(TileMapView.worldY(lat, z) / TILE);
-            List<int[]> todo = new ArrayList<>();
             for (int dx = -radius; dx <= radius; dx++) {
                 for (int dy = -radius; dy <= radius; dy++) {
                     int x = ((cx + dx) % n + n) % n;
@@ -1147,23 +1210,44 @@ public class TileMapView extends View {
                     File f = new File(dir, tileName(mode, z, x, y));
                     if (f.exists() && f.length() > 0) continue;
                     if (isNoData(mode, z, x, y)) continue; // 已确认无影像的块不再重复下载
-                    todo.add(new int[]{x, y});
+                    todo.add(new int[]{z, x, y});
                 }
             }
-            return enqueueTiles(mode, z, todo, dir);
         }
 
         /**
-         * 按可见像素范围补齐当前缩放级别的瓦片（外扩 pad 圈），只下载缺失的。
-         * 用于定位后自动下载当前位置底图、缩放/拖动停下后补齐新视野。返回待下载数量；-1 正在缓存，-2 无磁盘目录。
+         * 预缓存当前区域周边瓦片（已存在的跳过），返回待下载数量；-1 表示已在缓存中，-2 无磁盘目录。
+         * v1.8.2：正常缩放时下载周边 Z3–Z19 全部缩放级别；国家 / 大陆级缩放只下载当前级别。
+         */
+        static int precache(int z, double lat, double lon, int radius) {
+            if (PC_RUNNING) return -1;
+            final int mode = MODE;
+            File dir = diskDir(mode);
+            if (dir == null) return -2;
+            int cz = TilePlan.clampZoom(z);
+            int r = Math.max(0, radius);
+            List<int[]> todo = new ArrayList<>();
+            // 当前级别优先排队（界面先补齐），再补其他缩放级别
+            addAroundTiles(mode, cz, lat, lon, r, dir, todo);
+            for (int lz : TilePlan.levels(cz)) {
+                if (lz != cz) addAroundTiles(mode, lz, lat, lon, r, dir, todo);
+            }
+            return enqueueTiles(mode, todo, dir);
+        }
+
+        /**
+         * 按可见像素范围补齐瓦片（外扩 pad 圈），只下载缺失的。
+         * v1.8.2：当前级别按可见视野补齐；非国家 / 大陆级缩放时，其他缩放级别再各补中心周边 3×3 圈，
+         * 便于缩放到其他级别离线查看。返回待下载数量；-1 正在缓存，-2 无磁盘目录。
          */
         static int precacheVisible(int w, int h, int z, double lat, double lon, int pad) {
             if (PC_RUNNING) return -1;
             final int mode = MODE;
             File dir = diskDir(mode);
             if (dir == null) return -2;
-            int n = 1 << z;
-            double cwx = TileMapView.worldX(lon, z), cwy = TileMapView.worldY(lat, z);
+            int cz = TilePlan.clampZoom(z);
+            int n = 1 << cz;
+            double cwx = TileMapView.worldX(lon, cz), cwy = TileMapView.worldY(lat, cz);
             double left = cwx - w / 2.0, top = cwy - h / 2.0;
             int x0 = (int) Math.floor(left / TILE) - pad;
             int y0 = (int) Math.floor(top / TILE) - pad;
@@ -1174,16 +1258,22 @@ public class TileMapView extends View {
                 if (y < 0 || y >= n) continue;
                 for (int x = x0; x <= x1; x++) {
                     int tx = ((x % n) + n) % n;
-                    File f = new File(dir, tileName(mode, z, tx, y));
+                    File f = new File(dir, tileName(mode, cz, tx, y));
                     if (f.exists() && f.length() > 0) continue;
-                    if (isNoData(mode, z, tx, y)) continue; // 已确认无影像的块不再重复下载
-                    todo.add(new int[]{tx, y});
+                    if (isNoData(mode, cz, tx, y)) continue; // 已确认无影像的块不再重复下载
+                    todo.add(new int[]{cz, tx, y});
                 }
             }
-            return enqueueTiles(mode, z, todo, dir);
+            // 其他缩放级别：各补中心周边至少 3×3 圈（国家标准只补当前级别）
+            int extraRadius = Math.max(1, pad);
+            for (int lz : TilePlan.levels(cz)) {
+                if (lz != cz) addAroundTiles(mode, lz, lat, lon, extraRadius, dir, todo);
+            }
+            return enqueueTiles(mode, todo, dir);
         }
 
-        static int enqueueTiles(final int mode, final int z, List<int[]> todo, File dir) {
+        /** todo 元素为 {z, x, y}；所有缩放级别共用同一组进度计数。 */
+        static int enqueueTiles(final int mode, List<int[]> todo, File dir) {
             if (todo.isEmpty()) return 0;
             synchronized (TileCache.class) {
                 PC_TOTAL = todo.size();
@@ -1191,7 +1281,8 @@ public class TileMapView extends View {
                 PC_RUNNING = true;
             }
             for (int[] t : todo) {
-                String k = key(mode, z, t[0], t[1]);
+                int tz = t[0], tx = t[1], ty = t[2];
+                String k = key(mode, tz, tx, ty);
                 synchronized (LOCK) {
                     if (!LOADING.add(k)) {
                         synchronized (TileCache.class) {
@@ -1201,7 +1292,7 @@ public class TileMapView extends View {
                         continue;
                     }
                 }
-                try { DOWNLOADER.execute(new TileTask(mode, z, t[0], t[1], k, dir, true)); }
+                try { DOWNLOADER.execute(new TileTask(mode, tz, tx, ty, k, dir, true)); }
                 catch (Throwable e) {
                     synchronized (LOCK) { LOADING.remove(k); }
                     synchronized (TileCache.class) {

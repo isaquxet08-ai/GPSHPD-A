@@ -527,6 +527,17 @@ public class MainActivity extends Activity {
                 + "|logFile=" + TrackStore.logLocationDescription(this) + RawLogger.fileName());
         updatePauseButton();
         if (!tracking) checkRecovery();
+        // v1.8.2 进入应用自动做一次传感器校准检查（首次或距上次超过 7 天）；若有待恢复轨迹先不打扰
+        final boolean recoveryPending = !tracking
+                && new java.io.File(getFilesDir(), "recovery.data").exists();
+        if (!recoveryPending) {
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override public void run() {
+                    try { CalibrationDialog.showIfNeeded(MainActivity.this); }
+                    catch (Throwable t) { RawLogger.error(MainActivity.this, "CALIB_PROMPT", t); }
+                }
+            }, 900L);
+        }
     }
 
     private void setActions(ViewGroup group) {
@@ -643,15 +654,20 @@ public class MainActivity extends Activity {
             }
         }
         int n = mapView.startPrecacheVisible(1);
+        if (n == -1) return; // 上一批还在下载：等它结束后的下一次检查再续，不丢弃本次位置
         lastAutoTileMs = now;
         lastTileZoom = z;
         lastTileLat = lat;
         lastTileLon = lon;
         if (n > 0) {
+            boolean countryLevel = TilePlan.isCountryLevelZoom(z);
             RawLogger.write(this, "EVENT", "AUTO_TILE_PREFETCH|mode=" + TileMapView.mapModeName()
-                    + "|z=" + z + "|count=" + n);
+                    + "|z=" + z + "|levels=" + (countryLevel ? "current" : "3-19")
+                    + "|count=" + n);
             tvStatus.setText("已自动下载周边" + TileMapView.mapModeName() + "瓦片 " + n
-                    + " 块（当前 Z" + z + "，缩放 / 移动后自动补齐）");
+                    + " 块（当前 Z" + z + (countryLevel
+                        ? "，国家 / 大陆级仅当前级别"
+                        : "，含周边全部缩放级别") + "）");
         } else if (n == -2) {
             tvStatus.setText("瓦片缓存目录不可写：请先点「存储授权」");
         }
@@ -665,6 +681,7 @@ public class MainActivity extends Activity {
         if (!on) {
             paused = false;
             stopReplay();
+            if (mapView != null) mapView.setLocatingHint("");
         }
         updatePauseButton();
     }
@@ -685,6 +702,11 @@ public class MainActivity extends Activity {
     }
 
     private void startTrackingService() {
+        // v1.8.2 开始 / 继续记录时恢复跟随：即使之前手动拖过地图，定位一到也直接跳回当前位置
+        if (mapView != null) {
+            mapView.setFollow(true);
+            mapView.setLocatingHint("正在搜索卫星，定位后自动跳转");
+        }
         Intent i = new Intent(this, TrackService.class).setAction(TrackService.ACTION_START);
         if ((loadedData.points.size() > 0 || loadedData.hasJumpSession()) && !currentFileName.isEmpty()) {
             i.putExtra(TrackService.EXTRA_POINTS, loadedData.serialize());
@@ -1227,7 +1249,9 @@ public class MainActivity extends Activity {
                 + "  步数：STEP_COUNTER > STEP_DETECTOR > 距离/步幅估算；\n"
                 + "  海拔：气压计 > GPS/北斗海拔。\n"
                 + "· Android 10+ 计步需要「活动识别」权限，请点「授予计步权限」并在授予后重新开始记录。\n"
-                + "· 多传感器机型可同时读取光照 / 接近 / 温度 / 湿度等环境传感器；无气压计时海拔走 GNSS。\n";
+                + "· 多传感器机型可同时读取光照 / 接近 / 温度 / 湿度等环境传感器；无气压计时海拔走 GNSS。\n"
+                + "· v1.8.2 进入应用会自动做校准检查：位置 / 海拔 / 加速度自动校准，罗盘精度低时画 8 字；\n"
+                + "  也可在本面板点「传感器校准」随时重新打开。\n";
     }
 
     private void showSensorPanel() {
@@ -1308,6 +1332,12 @@ public class MainActivity extends Activity {
         LinearLayout r4 = new LinearLayout(this);
         r4.addView(miniButton("授予计步权限", new View.OnClickListener() {
             @Override public void onClick(View v) { ensurePermissions(); }
+        }));
+        r4.addView(miniButton("传感器校准", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (sensorDialog != null) sensorDialog.dismiss();
+                CalibrationDialog.show(MainActivity.this, "manual");
+            }
         }));
         box.addView(r4);
 
@@ -1468,7 +1498,7 @@ public class MainActivity extends Activity {
     private void showMoreDialog() {
         final String[] items = {
                 "导出轨迹（GPX / KML / CSV）",
-                "预缓存" + TileMapView.mapModeName() + "瓦片（当前视图）",
+                "预缓存" + TileMapView.mapModeName() + "瓦片（周边全部缩放级别）",
                 "存储管理（日志 / 瓦片 / 活动图）",
                 "记录设置（低功耗 / 自动分段 / 权限引导）",
                 (mapView.isSpeedColorMode() ? "速度着色：已开启（点击关闭）" : "速度着色：已关闭（点击开启）"),
@@ -1550,10 +1580,14 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "当前区域" + TileMapView.mapModeName() + "已缓存，可直接导出带底图的活动图", Toast.LENGTH_LONG).show();
             return;
         }
-        tvStatus.setText("开始预缓存" + TileMapView.mapModeName() + "：" + TileMapView.precacheProgress());
+        boolean countryLevel = TilePlan.isCountryLevelZoom(mapView.getZoom());
+        tvStatus.setText("开始预缓存" + TileMapView.mapModeName()
+                + (countryLevel ? "（当前级别）" : "（周边全部缩放级别）") + "："
+                + TileMapView.precacheProgress());
         precacheHandler.removeCallbacks(precacheTick);
         precacheHandler.postDelayed(precacheTick, 800);
-        Toast.makeText(this, "开始下载当前区域" + TileMapView.mapModeName() + "瓦片（保持地图不动）", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "开始下载当前区域" + TileMapView.mapModeName()
+                + (countryLevel ? "当前缩放级别" : "全部缩放级别") + "瓦片（保持地图不动）", Toast.LENGTH_SHORT).show();
     }
 
     private void showStorageManager() {

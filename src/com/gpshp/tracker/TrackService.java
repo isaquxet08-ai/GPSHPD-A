@@ -107,6 +107,8 @@ public class TrackService extends Service {
     private String pausedStepSrc = "NONE";
     private int pausedJumps = 0;
     private long lastRecoveryMs = 0;
+    // v1.8.2 上次定位位置（只存本机偏好，用于冷启动默认地图中心），最多 15 秒写一次
+    private long lastFixPrefMs = 0;
     private int lastRecoveryPoints = 0;
     // v1.6.4 零速保持（ZUPT）：传感器持续判定静止时冻结轨迹，拒绝室内多路径造成的缓慢漂移
     private long stillSinceMs = 0;
@@ -750,6 +752,11 @@ public class TrackService extends Service {
         if (nowMs - lastRecoveryMs >= 30000L || data.points.size() - lastRecoveryPoints >= 50) {
             writeRecovery();
         }
+        // v1.8.2 记住最后定位位置（节流 15 秒），供下次冷启动地图默认居中
+        if (nowMs - lastFixPrefMs >= 15000L) {
+            lastFixPrefMs = nowMs;
+            TileMapView.saveLastFix(this, p.lat, p.lon);
+        }
 
         Intent b = new Intent(ACTION_LOCATION);
         b.putExtra("lat", p.lat);
@@ -1185,6 +1192,10 @@ public class TrackService extends Service {
             currentFileName = fileName;
             lastSaveMs = System.currentTimeMillis();
             unsavedPoints = 0;
+            if (!data.points.isEmpty()) {
+                TrackPoint last = data.points.get(data.points.size() - 1);
+                TileMapView.saveLastFix(this, last.lat, last.lon);
+            }
             getSharedPreferences(PREF, MODE_PRIVATE).edit().putString("last_file", fileName).apply();
             RawLogger.write(this, "EVENT", "SAVE_OK|path=" + path + "|file=" + fileName);
             broadcastSaved(fileName, path, null, silent);
