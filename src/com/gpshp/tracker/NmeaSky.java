@@ -119,6 +119,13 @@ public final class NmeaSky {
         return CONST_UNKNOWN;
     }
 
+    /** v1.9.18：明确 talker 优先于 PRN，修 MTK 平台 201-202 北斗/QZSS 重叠号段误判。 */
+    public static int constellationOf(String talker, int prn) {
+        int c = constellationOfTalker(talker);
+        if (c == CONST_UNKNOWN) c = constellationOfPrn(prn);
+        return c;
+    }
+
     /** 由 PRN 号修正星座：GPS 1-32、SBAS 33-64、GLONASS 65-96、QZSS 193-202、BeiDou 201-263、Galileo 301-336。 */
     public static int constellationOfPrn(int prn) {
         if (prn >= 1 && prn <= 32) return CONST_GPS;
@@ -179,8 +186,7 @@ public final class NmeaSky {
                 for (int i = 3; i <= 14; i++) {
                     int prn = parseInt(f[i]);
                     if (prn > 0) {
-                        int c = constellationOfPrn(prn);
-                        if (c == CONST_UNKNOWN) c = constellationOfTalker(talker);
+                        int c = constellationOf(talker, prn);
                         fix.put(new Sat("P" + prn, c, 0f, 0f, -1f, true));
                     }
                 }
@@ -219,7 +225,7 @@ public final class NmeaSky {
                     float elev = parseFloat(msg[i + 1]);
                     float azim = parseFloat(msg[i + 2]);
                     float snr = parseFloat(msg[i + 3]);
-                    int c = constellationOfPrn(prn);
+                    int c = constellationOf(talker, prn);
                     if (c == CONST_UNKNOWN) c = defaultConst;
                     if (c == CONST_UNKNOWN) c = CONST_GPS;
                     // 匹配 GSA 中已标记为参与定位的星

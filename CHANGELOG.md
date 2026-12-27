@@ -1,5 +1,19 @@
 # 版本记录
 
+## v1.9.18
+
+- **原样日志按钮全面加固 + 红米 Note 14 Pro / HyperOS 适配**（59 个 Java 源文件，APK 312,411 字节 ≈ 305 KB）。
+- **① 原样日志按钮加固**：
+  - `TrackStore.readLogTail`：直接存储通道改用 `RandomAccessFile` 从文件尾定位读取，只读末尾指定字符，避免整天几十 MB 日志整份读入内存造成卡顿或 OOM；SAF / MediaStore 通道读取后截取尾部。
+  - `RawLogger.readRecent` / `readCrashTail`：崩溃日志限制 4000 字符，logcat 兜底改 `logcat -d -t 400` 并排空 stderr、加 5 秒超时，防管道阻塞。
+  - `MainActivity.showRawLog`：改后台线程读取 + `runOnUiThread` 回主线程渲染，加 `isFinishing/isDestroyed` 防 BadToken；弹窗改为自定义布局（目录/机型信息 + 可选中日志 + 均分按钮栏「复制 / 分享 / 刷新或存储授权 / 关闭」），避开 HyperOS 上三按钮 AlertDialog 挤压；所有按钮操作 try-catch；无日志时给出原因与授权引导。
+- **② 红米 Note 14 Pro（天玑 7300-Ultra / Android 14 / HyperOS）适配**：
+  - 新增 `DeviceCompat`：识别小米 / 红米 / POCO，提供机型标签（用于原样日志与诊断）、HyperOS 专项保活路径、`ACTION_APPLICATION_DETAILS_SETTINGS` 应用详情直达、GPS 采样间隔建议（HyperOS 亮屏 500 ms / 息屏 1000 ms，其他 200 / 1000 ms）。
+  - `TrackService` 三处定位注册统一走 `DeviceCompat.gpsIntervalMs`，降低 MTK 单频 GNSS 限流与日志压力；`checkKeepAlive` 对小米提供「应用设置」直达按钮并附 HyperOS 专项指引；`showPermissionGuide` 补精确位置与省电策略提示。
+  - 曲面屏左右安全边距 `curveSide = 12dp`，避开边缘误触；`PublicSupport.oemKeepAliveHint` 更新 HyperOS 路径。
+  - `NmeaSky.constellationOf(talker, prn)`：明确 talker 优先于 PRN，修复天玑平台 `$BDGSV` 中 PRN 201–202 北斗星被误判为 QZSS 的问题。
+- 版本 44 / 1.9.18，`TestV1918`（27 项：NMEA 星座、尾部读取、弹窗接线、HyperOS 适配、Manifest）全部通过。
+
 ## v1.9.17
 
 - **头顶卫星改为「手机实时经纬度 + 手机仰角/指向」计算**（58 个 Java 源文件，APK 308,315 字节 ≈ 301 KB）。

@@ -8,6 +8,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -315,6 +316,45 @@ public class TrackStore {
             try { return StorageBackends.readMediaStoreIn(ctx, subDir, fileName); } catch (Exception ignored) { }
         }
         return null;
+    }
+
+    /**
+     * 只读日志文件末尾 maxChars 个字符（v1.9.18 原样日志加固）。
+     * 直接存储通道用 RandomAccessFile 定位到文件尾，避免把几十 MB 的整天日志整份读进内存
+     * 造成 HyperOS 上点击「原样日志」卡顿或 OOM；SAF / MediaStore 通道仍走 readLog 后取尾部。
+     */
+    public static String readLogTail(Context ctx, String subDir, String fileName, int maxChars) {
+        if (maxChars <= 0) maxChars = 6000;
+        if (hasDirectAccess(ctx)) {
+            File f = new File(Environment.getExternalStorageDirectory(),
+                    ROOT_DIR + File.separator + subDir + File.separator + fileName);
+            if (f.isFile()) {
+                try {
+                    long len = f.length();
+                    int readLen = (int) Math.min(len, (long) maxChars * 3 + 128);
+                    byte[] buf = new byte[readLen];
+                    RandomAccessFile raf = new RandomAccessFile(f, "r");
+                    try {
+                        raf.seek(len - readLen);
+                        int off = 0;
+                        while (off < readLen) {
+                            int n = raf.read(buf, off, readLen - off);
+                            if (n <= 0) break;
+                            off += n;
+                        }
+                        String s = new String(buf, 0, off, StandardCharsets.UTF_8);
+                        if (len > readLen) {
+                            int nl = s.indexOf('\n');
+                            if (nl >= 0 && nl < s.length() - 1) s = s.substring(nl + 1);
+                        }
+                        return s.length() > maxChars ? s.substring(s.length() - maxChars) : s;
+                    } finally { raf.close(); }
+                } catch (IOException ignored) { }
+            }
+        }
+        String full = readLog(ctx, subDir, fileName);
+        if (full == null) return null;
+        return full.length() > maxChars ? full.substring(full.length() - maxChars) : full;
     }
 
     public static String logLocationDescription(Context ctx) {

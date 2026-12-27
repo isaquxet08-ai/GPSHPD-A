@@ -465,13 +465,18 @@ public class MainActivity extends Activity {
         rootLayout = root;
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.parseColor("#F5F5F5"));
+        // v1.9.18 红米 Note 14 Pro 等曲面屏：左右增加安全边距，避开曲面边缘误触
+        final int curveSide = DeviceCompat.isXiaomi() ? dp(12) : 0;
+        root.setPadding(dp(10) + curveSide, dp(8), dp(10) + curveSide, dp(8));
         if (Build.VERSION.SDK_INT >= 35) {
             try { getWindow().setDecorFitsSystemWindows(false); } catch (Throwable ignored) { }
         }
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
-                v.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
-                        insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+                v.setPadding(insets.getSystemWindowInsetLeft() + curveSide,
+                        insets.getSystemWindowInsetTop(),
+                        insets.getSystemWindowInsetRight() + curveSide,
+                        insets.getSystemWindowInsetBottom());
                 return insets;
             }
         });
@@ -1635,7 +1640,10 @@ public class MainActivity extends Activity {
                 .setTitle("免费定位权限（GPS / 北斗）")
                 .setMessage("本应用使用系统免费 GPS / 北斗 / 网络定位，不收取费用。\n" +
                         "1. 请允许「仅使用期间允许」精确位置；需要在后台持续记录时可选择「始终允许」。\n" +
-                        "2. 北斗与 GPS 由手机 GNSS 芯片联合接收，应用会显示参与定位的卫星数量。")
+                        "2. 北斗与 GPS 由手机 GNSS 芯片联合接收，应用会显示参与定位的卫星数量。"
+                        + (DeviceCompat.isXiaomi()
+                            ? "\n3. HyperOS 请在应用详情 → 权限中确认「精确位置」已开，并在省电策略中选「无限制」。"
+                            : ""))
                 .setPositiveButton("申请定位权限", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) { ensurePermissions(); }
                 })
@@ -1679,46 +1687,130 @@ public class MainActivity extends Activity {
         b.show();
     }
 
+    /**
+     * v1.9.18 加固：后台线程读取日志尾部（不整文件加载、不阻塞主线程），
+     * 自定义防挤压按钮栏（复制 / 分享 / 刷新或授权 / 关闭），全程异常兜底。
+     */
     private void showRawLog() {
-        String crash = RawLogger.readCrash(this);
-        String recent = RawLogger.readRecent(this, 6000);
-        String head = (crash != null && crash.length() > 0)
-                ? "===== 崩溃堆栈 " + RawLogger.crashFileName() + " =====\n" + crash + "\n===== 原样日志 =====\n" : "";
-        final String log = head + (recent == null
-                ? "暂无原样日志。启动记录后会自动写入原始 Location / NMEA / 卫星状态。\n" : recent);
+        if (isFinishing() || isDestroyed()) return;
+        final AlertDialog loading = new AlertDialog.Builder(this)
+                .setTitle("原样日志")
+                .setMessage("正在读取日志末尾…")
+                .setCancelable(false)
+                .show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String crash = null, recent = null, err = null;
+                try {
+                    crash = RawLogger.readCrashTail(MainActivity.this, 4000);
+                    recent = RawLogger.readRecent(MainActivity.this, 6000);
+                } catch (Throwable t) {
+                    err = t.toString();
+                }
+                final String fCrash = crash, fRecent = recent, fErr = err;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        try { loading.dismiss(); } catch (Throwable ignored) { }
+                        if (!isFinishing() && !isDestroyed()) showRawLogDialog(fCrash, fRecent, fErr);
+                    }
+                });
+            }
+        }, "gpshp-rawlog").start();
+    }
+
+    private void showRawLogDialog(String crash, String recent, String err) {
         final String path = TrackStore.logLocationDescription(this) + RawLogger.fileName();
+        final String device = DeviceCompat.deviceLabel();
+        StringBuilder sb = new StringBuilder();
+        if (err != null && err.length() > 0) sb.append("读取异常：").append(err).append("\n\n");
+        if (crash != null && crash.length() > 0) {
+            sb.append("===== 崩溃堆栈 ").append(RawLogger.crashFileName()).append(" =====\n")
+                    .append(crash).append("\n===== 原样日志 =====\n");
+        }
+        if (recent != null && recent.length() > 0) {
+            sb.append(recent);
+        } else {
+            sb.append("暂无原样日志。\n")
+                    .append("· 点「开始记录」后会自动写入原始 Location / NMEA / 卫星状态；\n")
+                    .append("· 已有记录仍看不到时，点「存储授权」或先复制诊断；\n")
+                    .append("· 日志目录：").append(path).append("\n")
+                    .append("· 设备：").append(device).append("\n");
+        }
+        final String log = sb.toString();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(10), dp(8), dp(10), dp(4));
+
+        TextView meta = new TextView(this);
+        meta.setText("目录：" + path + "\n设备：" + device);
+        meta.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 9);
+        meta.setTextColor(Color.parseColor("#607D6B"));
+        box.addView(meta);
+
         ScrollView sv = new ScrollView(this);
         TextView tv = new TextView(this);
         tv.setText(log);
         tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10);
         tv.setTypeface(Typeface.MONOSPACE);
         tv.setTextIsSelectable(true);
-        tv.setPadding(dp(12), dp(8), dp(12), dp(8));
         sv.addView(tv);
-        AlertDialog.Builder b = new AlertDialog.Builder(this)
-                .setTitle("原样定位日志（未做任何修改）\n" + path)
-                .setView(sv)
-                .setPositiveButton("关闭", null);
-        if (recent != null && recent.length() > 0) {
-            b.setNegativeButton("复制日志", new DialogInterface.OnClickListener() {
-                @Override public void onClick(DialogInterface d, int which) {
-                    android.content.ClipboardManager cm = (android.content.ClipboardManager)
-                            getSystemService(Context.CLIPBOARD_SERVICE);
-                    if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("GPSHP 原样日志", log));
-                    Toast.makeText(MainActivity.this, "已复制，可直接粘贴发给排查", Toast.LENGTH_SHORT).show();
-                }
-            });
-            b.setNeutralButton("分享日志", new DialogInterface.OnClickListener() {
-                @Override public void onClick(DialogInterface d, int which) {
-                    Intent share = new Intent(Intent.ACTION_SEND);
-                    share.setType("text/plain");
-                    share.putExtra(Intent.EXTRA_SUBJECT, "GPSHP 原样日志 " + RawLogger.fileName());
-                    share.putExtra(Intent.EXTRA_TEXT, log);
-                    startActivity(Intent.createChooser(share, "分享原样日志"));
+        box.addView(sv, new LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f));
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        boolean needGrant = !TrackStore.hasDirectAccess(this) && !TrackStore.hasSaf(this);
+        final String[] labels = needGrant
+                ? new String[]{"复制", "分享", "存储授权", "关闭"}
+                : new String[]{"复制", "分享", "刷新", "关闭"};
+        final AlertDialog[] holder = new AlertDialog[1];
+        for (int i = 0; i < labels.length; i++) {
+            final String action = labels[i];
+            Button b = new Button(this);
+            b.setText(action);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12);
+            b.setAllCaps(false);
+            b.setPadding(dp(2), 0, dp(2), 0);
+            bar.addView(b, new LinearLayout.LayoutParams(0, dp(40), 1f));
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    try {
+                        if ("复制".equals(action)) {
+                            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                                    getSystemService(Context.CLIPBOARD_SERVICE);
+                            if (cm != null) cm.setPrimaryClip(
+                                    android.content.ClipData.newPlainText("GPSHP 原样日志", log));
+                            Toast.makeText(MainActivity.this, "已复制，可直接粘贴发给排查",
+                                    Toast.LENGTH_SHORT).show();
+                        } else if ("分享".equals(action)) {
+                            Intent share = new Intent(Intent.ACTION_SEND);
+                            share.setType("text/plain");
+                            share.putExtra(Intent.EXTRA_SUBJECT, "GPSHP 原样日志 " + RawLogger.fileName());
+                            share.putExtra(Intent.EXTRA_TEXT, log);
+                            startActivity(Intent.createChooser(share, "分享原样日志"));
+                        } else if ("刷新".equals(action)) {
+                            if (holder[0] != null) holder[0].dismiss();
+                            showRawLog();
+                            return;
+                        } else if ("存储授权".equals(action)) {
+                            if (holder[0] != null) holder[0].dismiss();
+                            showStorageGuide();
+                            return;
+                        } else {
+                            if (holder[0] != null) holder[0].dismiss();
+                            return;
+                        }
+                    } catch (Throwable t) {
+                        Toast.makeText(MainActivity.this, action + "失败：" + t.getMessage(),
+                                Toast.LENGTH_SHORT).show();
+                    }
                 }
             });
         }
-        b.show();
+        box.addView(bar);
+        holder[0] = new AlertDialog.Builder(this)
+                .setTitle("原样定位日志（未做任何修改）")
+                .setView(box)
+                .show();
     }
 
     private void showDiagnosis() {
@@ -2181,14 +2273,24 @@ public class MainActivity extends Activity {
         String status = "电池优化白名单：" + (batt ? "已加入 ✓" : "未加入")
                 + "\n后台定位权限：" + (bg ? "始终允许 ✓" : "未授予")
                 + "\n通知权限：" + (notif ? "已允许 ✓" : "未允许");
+        final boolean xiaomi = DeviceCompat.isXiaomi();
+        String hint = xiaomi ? DeviceCompat.hyperOsHint()
+                : PublicSupport.oemKeepAliveHint(Build.MANUFACTURER);
         String msg = (allGood ? "当前后台记录所需的设置都已就绪，锁屏记录一般不会被系统限制。\n\n"
                 : "后台记录可能被系统中断，建议按下面两步设置：\n\n")
-                + status + "\n\n" + PublicSupport.oemKeepAliveHint(Build.MANUFACTURER);
+                + status + "\n\n" + hint;
         new AlertDialog.Builder(this)
                 .setTitle(manual ? "后台保活自检" : "后台记录检查")
                 .setMessage(msg)
-                .setPositiveButton("电池优化", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int which) { openBatteryWhitelist(); }
+                .setPositiveButton(xiaomi ? "应用设置" : "电池优化", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        if (xiaomi) {
+                            if (!DeviceCompat.openAppDetails(MainActivity.this))
+                                Toast.makeText(MainActivity.this,
+                                        "无法跳转，请手动进入 设置 → 应用管理 → GPSHP",
+                                        Toast.LENGTH_LONG).show();
+                        } else openBatteryWhitelist();
+                    }
                 })
                 .setNeutralButton("后台定位", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) { openBackgroundLocation(); }

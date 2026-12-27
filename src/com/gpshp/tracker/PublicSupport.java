@@ -35,8 +35,10 @@ public class PublicSupport {
         String m = manufacturer == null ? "" : manufacturer.toLowerCase(Locale.US);
         String specific;
         if (m.contains("xiaomi") || m.contains("redmi") || m.contains("poco")) {
-            specific = "小米 / 红米（MIUI / HyperOS）：设置 → 应用设置 → 应用管理 → GPSHP → 自启动打开、省电策略选「无限制」；\n"
-                    + "并在最近任务里下拉 GPSHP 卡片加锁，避免一键清理时被杀。";
+            specific = "小米 / 红米（MIUI / HyperOS，含 Redmi Note 14 Pro）：\n"
+                    + "① 设置 → 应用设置 → 应用管理 → GPSHP → 自启动打开、省电策略选「无限制」；\n"
+                    + "② 同页「权限」→ 定位选「始终允许精确位置」、通知允许；\n"
+                    + "③ 最近任务下拉 GPSHP 卡片加锁，关闭「超级省电」，避免锁屏断录。";
         } else if (m.contains("huawei")) {
             specific = "华为（EMUI / HarmonyOS）：设置 → 应用 → 应用启动管理 → GPSHP → 关闭自动管理，"
                     + "手动允许「自启动 / 关联启动 / 后台活动」。";

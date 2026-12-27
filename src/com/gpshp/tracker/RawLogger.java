@@ -153,17 +153,30 @@ public class RawLogger {
     /** 读取当天原样日志末尾内容；若公共存储未写入成功，则从 logcat 兜底读取。 */
     public static String readRecent(Context ctx, int maxChars) {
         flushNow();
-        String fileText = TrackStore.readLog(ctx, SUB_DIR, fileName());
-        if (fileText != null && fileText.length() > 0) {
-            return fileText.length() > maxChars ? fileText.substring(fileText.length() - maxChars) : fileText;
-        }
+        String fileText = TrackStore.readLogTail(ctx, SUB_DIR, fileName(), maxChars);
+        if (fileText != null && fileText.length() > 0) return fileText;
         StringBuilder sb = new StringBuilder();
         try {
-            Process p = Runtime.getRuntime().exec("logcat -d -s " + TAG + ":I " + CRASH_TAG + ":E");
+            Process p = Runtime.getRuntime().exec(
+                    "logcat -d -t 400 -s " + TAG + ":I " + CRASH_TAG + ":E");
+            final java.io.InputStream err = p.getErrorStream();
+            if (err != null) {
+                Thread drainer = new Thread(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            byte[] b = new byte[1024];
+                            while (err.read(b) > 0) { }
+                        } catch (Throwable ignored) { }
+                    }
+                }, "gpshp-logcat-drain");
+                drainer.setDaemon(true);
+                drainer.start();
+            }
             BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream(), "UTF-8"));
             String line;
             while ((line = br.readLine()) != null) sb.append(line).append('\n');
             br.close();
+            try { p.waitFor(5, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
             p.destroy();
         } catch (Throwable ignored) { }
         if (sb.length() == 0) return null;
@@ -173,6 +186,11 @@ public class RawLogger {
     /** 读取当天崩溃日志（若存在）。 */
     public static String readCrash(Context ctx) {
         return TrackStore.readLog(ctx, SUB_DIR, crashFileName());
+    }
+
+    /** 读取当天崩溃日志末尾（v1.9.18：限制长度，避免超长堆栈卡住日志弹窗）。 */
+    public static String readCrashTail(Context ctx, int maxChars) {
+        return TrackStore.readLogTail(ctx, SUB_DIR, crashFileName(), maxChars);
     }
 
     /** 日志目录（仅直接存储权限下可列举/清理，与写入路径一致）。 */

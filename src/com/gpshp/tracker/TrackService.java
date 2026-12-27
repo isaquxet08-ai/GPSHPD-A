@@ -350,7 +350,7 @@ public class TrackService extends Service {
             screenOn = pm0 == null || pm0.isInteractive();
         } catch (Throwable ignored) { }
         boolean lowNow = sp.getBoolean("low_power_on", true) && !screenOn;
-        boolean anyProvider = beginListeners(lowNow ? 1000 : 200);
+        boolean anyProvider = beginListeners(DeviceCompat.gpsIntervalMs(!lowNow));
 
         running = true;
         initRuntime();
@@ -468,7 +468,7 @@ public class TrackService extends Service {
         if (!running || paused) return;
         boolean lowOn = getSharedPreferences(PREF, MODE_PRIVATE).getBoolean("low_power_on", true);
         boolean low = lowOn && !screenOn;
-        int gpsMs = low ? 1000 : 200;
+        int gpsMs = DeviceCompat.gpsIntervalMs(!low);
         if (lm != null) {
             try { lm.removeUpdates(locListener); } catch (Throwable ignored) { }
             try {
@@ -528,7 +528,7 @@ public class TrackService extends Service {
             screenOn = pm == null || pm.isInteractive();
         } catch (Throwable ignored) { }
         boolean low = sp.getBoolean("low_power_on", true) && !screenOn;
-        boolean any = beginListeners(low ? 1000 : 200);
+        boolean any = beginListeners(DeviceCompat.gpsIntervalMs(!low));
         if (low) { savedRateHz = hz; sensors.setRateHz(SensorHub.RATE_1HZ); }
         // 暂停期间不计入运动用时，也不计步频；心率设备重新连接
         lastActiveMs = 0;
