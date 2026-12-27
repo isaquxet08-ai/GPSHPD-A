@@ -1,5 +1,22 @@
 # 版本记录
 
+## v1.9.16
+
+- **360° 卫星雷达（绿点 + 卫星信息 / Web SDR / TLE）+ 快捷磁贴、桌面小组件、Intent 自动化出口**（58 个 Java 文件，APK 304,219 字节 ≈ 297 KB）。
+- **三源天穹雷达图（BETA，默认关闭）**：
+  - `SkyActivity`：中心天顶 90°、外圈地平 0°、正北朝上的 360° 极坐标雷达图，绿点标卫星；点选任意点弹卫星信息（名称 / 来源 / 星座 / 方位 / 仰角 / 信噪比 / 斜距 / 是否参与定位）；「头顶清单」按仰角降序列出 ≥10° 的卫星。
+  - **源 1 · 本机 GNSS / NMEA**：`SkyActivity` 自注册 `GnssStatus.Callback` 与 `OnNmeaMessageListener`，`NmeaSky` 解析 GGA / GSA / GSV（多句合并）得 HDOP / PDOP / VDOP 与每星方位仰角信噪比。
+  - **源 2 · 本地 TLE + SGP4/SDP4 推算**：整合 Vallado SGP4 算法（Public Domain / Unlicense，无第三方库依赖）为 `Sgp4Core` + `Sgp4ElsetRec` + `Sgp4`，AIAA 2006-6753 标准向量 t=0 / t=360 误差均 < 1 毫米；`TleStore` 可从 CelesTrak 免费 GP/TLE 拉取（6 小时节流，缓存 `GPSHP/BETA/tle/sats.tle`），也支持 SAF 手动导入 `.tle` 完全离线。
+  - **源 3 · Web SDR 前端 API**：`SdrNode` 支持 KiwiSDR 公开 `/status`（解析 `GPS: track N, good M`，不伪造每星方位）、自建 Web SDR JSON `{"satellites":[...]}`（兼容 SatChecker 风格 `azimuth_deg` / `altitude_deg`）、以及纯文本 `NAME AZ EL [SNR]`；支持 http(s) 与 `host:port` TCP，只读取不上传本机坐标 / 轨迹。
+  - 明确声明：手机无 SDR 射频前端，公开 Web SDR 覆盖 10 kHz–30 MHz 短波、不提供 1575.42 MHz GPS L1 解调流，因此雷达图不会把轨道推算伪装成「SDR 实时监听」。
+- **顺手度三件（默认可用）**：
+  - `RecordTileService`：Android 7.0+ 原生快捷设置磁贴，下拉一键开始 / 暂停 / 继续；
+  - `RecordWidgetProvider`：2×2 桌面小组件显示状态 / 距离 / 用时 / 心率，点击切换，`TrackService` 每 4 秒节流刷新；
+  - `AutoActionReceiver`：BETA「Intent 自动化出口」默认关闭，开启后响应 `AUTO_START / PAUSE / RESUME / STOP / LAP / MARK / LOAD_ARCHIVE` 本机广播，受 `com.gpshp.tracker.permission.CONTROL`（normal）保护；小组件点击走内部 `WIDGET_TOGGLE` 不受该开关限制。
+- `Experimental` 新增 `ID_SKY`、`ID_AUTOMATION` 两个默认关闭的 BETA 模块，`MainActivity` BETA 面板同步渲染开关与状态。
+- 体积：比 v1.9.15 增加约 41 KB，主要来自完整 SGP4/SDP4 轨道传播算法；仍为单 DEX、无第三方库、无中心服务器，适合 10 MB 级低配设备。
+- 版本 42 / 1.9.16，TestV1916（39 项，含 AIAA 向量与 NMEA / Web SDR 解析）全部通过。
+
 ## v1.9.15
 
 - **修复加载菜单、加密存档、后台状态同步 + 终端 dl 私有命令**（47 个 Java 文件，APK 约 257 KB）。

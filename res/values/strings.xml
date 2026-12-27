@@ -9,4 +9,7 @@
     <string name="action_stop_save">停止并保存</string>
     <string name="shortcut_start_short">开始记录</string>
     <string name="shortcut_start_long">开始记录轨迹</string>
+    <string name="widget_name">GPSHP 记录</string>
+    <string name="control_perm_label">GPSHP 自动化控制</string>
+    <string name="control_perm_desc">允许本机自动化触发 GPSHP 开始、暂停、停止记录与打点（不读取坐标或轨迹）</string>
 </resources>

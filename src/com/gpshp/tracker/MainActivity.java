@@ -90,6 +90,9 @@ public class MainActivity extends Activity {
     private TextView tvExtState;
     private Button btnRulesToggle;
     private TextView tvRulesState;
+    // v1.9.16 BETA · 360° 卫星雷达与 Intent 自动化出口
+    private Button btnSkyToggle, btnSkyOpen, btnAutoToggle;
+    private TextView tvSkyState, tvAutoState;
     // v1.9.4 插件系统 · JSON 声明式插件（内置「调试工具」默认安装，插件系统关闭时不启用）
     private View debugOverlay;
     private TextView tvDebugOverlayContent;
@@ -1748,7 +1751,7 @@ public class MainActivity extends Activity {
                 + "1. 必须点「开始记录」才会采点；首次 GPS/北斗定位在室外开阔处约需 10–60 秒。\n"
                 + "2. 若原样日志中有 RAW_LOCATION_IN 但没有 RAW_LOCATION_ACCEPTED，看 DROPPED 行给出的精度原因。\n"
                 + "3. 若 SAVE_OK 路径在 Download/GPSHP/data，说明尚未授权「管理所有文件」，请点「存储授权」。\n"
-                + "4. 部分机型无气压计硬件，海拔自动使用 GPS/北斗（误差约 5–15 m）；"
+                + "4. vivo 部分机型 (部分机型 / 部分机型) 无气压计硬件，海拔自动使用 GPS/北斗（误差约 5–15 m）；"
                 + "所有传感器的原始读数在日志 RAW_SENSOR / RAW_SENSOR_LIST 中。\n"
                 + "5. 蓝色箭头实时跟随本机电子罗盘（地磁+加速度）指向磁北，静止时也会随手机转向；"
                 + "若受磁场干扰偏斜，手持手机在空中画 8 字即可校准。";
@@ -1772,7 +1775,7 @@ public class MainActivity extends Activity {
                 + "  步数：STEP_COUNTER > STEP_DETECTOR > 距离/步幅估算；\n"
                 + "  海拔：气压计 > GPS/北斗海拔。\n"
                 + "· Android 10+ 计步需要「活动识别」权限，请点「授予计步权限」并在授予后重新开始记录。\n"
-                + "· 部分机型实测 26 个传感器、无气压计，海拔走 GPS/北斗（误差约 5–15 m）。\n"
+                + "· vivo 部分机型 (部分机型 / 部分机型) 实测 26 个传感器、无气压计，海拔走 GPS/北斗（误差约 5–15 m）。\n"
                 + "· v1.8.2 进入应用会自动做校准检查：位置 / 海拔 / 加速度自动校准，罗盘精度低时画 8 字；\n"
                 + "  也可在本面板点「传感器校准」随时重新打开。\n";
     }
@@ -1924,7 +1927,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED)
             need.add(Manifest.permission.POST_NOTIFICATIONS);
-        // Android 10+ 计步传感器必需；不然部分机型的 STEP_COUNTER / STEP_DETECTOR 会被系统拒绝注册
+        // Android 10+ 计步传感器必需；不然 部分机型 的 STEP_COUNTER / STEP_DETECTOR 会被系统拒绝注册
         if (Build.VERSION.SDK_INT >= 29
                 && checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION)
                     != PackageManager.PERMISSION_GRANTED)
@@ -2680,6 +2683,73 @@ public class MainActivity extends Activity {
         tvRulesState.setTextColor(Color.parseColor(night ? "#E0E0E0" : "#424242"));
         box.addView(tvRulesState);
 
+        // ---- v1.9.16 实验项：360° 卫星雷达（绿点 + Web SDR / TLE） ----
+        Experimental.Module skyModule = Experimental.find(Experimental.ID_SKY);
+        TextView skyHeader = new TextView(this);
+        skyHeader.setText(Experimental.moduleHeader(skyModule));
+        skyHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        skyHeader.setTypeface(null, Typeface.BOLD);
+        skyHeader.setTextColor(Color.parseColor(night ? "#FFCC80" : "#8D4E00"));
+        skyHeader.setPadding(0, dp(6), 0, 0);
+        box.addView(skyHeader);
+
+        TextView tvSkyIntro = new TextView(this);
+        tvSkyIntro.setText("360° 雷达图绿点显示卫星，点选看方位 / 仰角 / 信噪比。三源：本机 GNSS 实测、本地 TLE + SGP4 推算（CelesTrak 免费拉取或手动导入 .tle）、自建 Web SDR 前端 API（支持 KiwiSDR /status）。默认关闭。");
+        tvSkyIntro.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10);
+        tvSkyIntro.setTextColor(Color.parseColor(night ? "#BDBDBD" : "#616161"));
+        box.addView(tvSkyIntro);
+
+        btnSkyToggle = nearbySmallButton("卫星雷达：已关闭", night);
+        btnSkyToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btnSkyToggle.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleSky(); }
+        });
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(MATCH_PARENT, dp(38));
+        slp.setMargins(0, dp(2), 0, dp(2));
+        box.addView(btnSkyToggle, slp);
+
+        btnSkyOpen = nearbySmallButton("打开 360° 卫星雷达", night);
+        btnSkyOpen.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btnSkyOpen.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, SkyActivity.class));
+            }
+        });
+        box.addView(btnSkyOpen, slp);
+
+        tvSkyState = new TextView(this);
+        tvSkyState.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10);
+        tvSkyState.setTextColor(Color.parseColor(night ? "#E0E0E0" : "#424242"));
+        box.addView(tvSkyState);
+
+        // ---- v1.9.16 实验项：Intent 自动化出口 ----
+        Experimental.Module autoModule = Experimental.find(Experimental.ID_AUTOMATION);
+        TextView autoHeader = new TextView(this);
+        autoHeader.setText(Experimental.moduleHeader(autoModule));
+        autoHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        autoHeader.setTypeface(null, Typeface.BOLD);
+        autoHeader.setTextColor(Color.parseColor(night ? "#FFCC80" : "#8D4E00"));
+        autoHeader.setPadding(0, dp(6), 0, 0);
+        box.addView(autoHeader);
+
+        TextView tvAutoIntro = new TextView(this);
+        tvAutoIntro.setText("开启后响应本机 AUTO_START / PAUSE / RESUME / STOP / LAP / MARK / LOAD_ARCHIVE 广播（am broadcast / MacroDroid）。默认关闭，不回传坐标或轨迹。");
+        tvAutoIntro.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10);
+        tvAutoIntro.setTextColor(Color.parseColor(night ? "#BDBDBD" : "#616161"));
+        box.addView(tvAutoIntro);
+
+        btnAutoToggle = nearbySmallButton("Intent 自动化：已关闭", night);
+        btnAutoToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btnAutoToggle.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleAutomation(); }
+        });
+        box.addView(btnAutoToggle, slp);
+
+        tvAutoState = new TextView(this);
+        tvAutoState.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10);
+        tvAutoState.setTextColor(Color.parseColor(night ? "#E0E0E0" : "#424242"));
+        box.addView(tvAutoState);
+
         box.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                 v.setPadding(dp(12), dp(8), dp(12), dp(10) + insets.getSystemWindowInsetBottom());
@@ -3024,6 +3094,61 @@ public class MainActivity extends Activity {
             } else {
                 tvRulesState.setText("规则文件放 GPSHP/BETA/plugins/rules/*.json");
             }
+        }
+        refreshV1916State();
+    }
+
+    // ===================== v1.9.16 卫星雷达 / 自动化出口 =====================
+
+    private void toggleSky() {
+        boolean on = Experimental.isEnabled(this, Experimental.ID_SKY);
+        if (!on && !Experimental.masterEnabled(this)) {
+            Toast.makeText(this, "请先开启实验性功能总开关", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Experimental.setEnabled(this, Experimental.ID_SKY, !on);
+        refreshV1916State();
+        Toast.makeText(this, !on ? "卫星雷达已开启，点下方按钮打开 360° 雷达图"
+                : "卫星雷达已关闭", Toast.LENGTH_SHORT).show();
+    }
+
+    private void toggleAutomation() {
+        boolean on = Experimental.isEnabled(this, Experimental.ID_AUTOMATION);
+        if (!on && !Experimental.masterEnabled(this)) {
+            Toast.makeText(this, "请先开启实验性功能总开关", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Experimental.setEnabled(this, Experimental.ID_AUTOMATION, !on);
+        refreshV1916State();
+        Toast.makeText(this, !on ? "Intent 自动化出口已开启" : "Intent 自动化出口已关闭",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    private void refreshV1916State() {
+        if (btnSkyToggle == null) return;
+        boolean night = isNightPref();
+        boolean sky = Experimental.isEnabled(this, Experimental.ID_SKY);
+        boolean auto = Experimental.isEnabled(this, Experimental.ID_AUTOMATION);
+        btnSkyToggle.setText(sky ? "卫星雷达：已开启（点击关闭）" : "卫星雷达：已关闭（点击开启）");
+        btnSkyToggle.setTextColor(sky ? Color.WHITE : Color.parseColor(night ? "#E0E0E0" : "#424242"));
+        btnSkyToggle.setBackgroundColor(sky ? Color.parseColor("#2E7D32")
+                : Color.parseColor(night ? "#2C2C2C" : "#FFFFFF"));
+        if (btnSkyOpen != null) btnSkyOpen.setEnabled(sky);
+        if (tvSkyState != null) {
+            int n = TleStore.cachedSats(this).size();
+            String ep = SdrNode.loadEndpoint(this);
+            tvSkyState.setText("TLE 缓存 " + n + " 星 · Web SDR 节点 "
+                    + (ep.isEmpty() ? "未配置" : ep)
+                    + "\n快捷设置磁贴 / 桌面小组件可在下拉栏与桌面一键开始、暂停、继续。");
+        }
+        btnAutoToggle.setText(auto ? "Intent 自动化：已开启（点击关闭）" : "Intent 自动化：已关闭（点击开启）");
+        btnAutoToggle.setTextColor(auto ? Color.WHITE : Color.parseColor(night ? "#E0E0E0" : "#424242"));
+        btnAutoToggle.setBackgroundColor(auto ? Color.parseColor("#2E7D32")
+                : Color.parseColor(night ? "#2C2C2C" : "#FFFFFF"));
+        if (tvAutoState != null) {
+            tvAutoState.setText(auto
+                    ? "am broadcast -a com.gpshp.tracker.action.AUTO_START -p com.gpshp.tracker"
+                    : "默认关闭；快捷磁贴与小组件无需开启本项即可使用。");
         }
     }
 
@@ -4160,6 +4285,8 @@ public class MainActivity extends Activity {
         super.onResume();
         tvStatus.setText("存储位置：" + TrackStore.locationDescription(this));
         syncTrackingFromService();
+        // v1.9.16 从卫星雷达返回时同步 TLE 缓存与 Web SDR 节点显示
+        refreshV1916State();
         // v1.9.15 兜底：广播发出时 Activity 可能尚未注册，回到前台再消费一次 pending
         consumePendingArchive();
         // 新手引导未完成时不主动弹系统权限框，由引导第 2 屏或「开始记录」按钮触发

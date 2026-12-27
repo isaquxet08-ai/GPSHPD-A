@@ -1548,9 +1548,21 @@ public class TrackService extends Service {
             sLapCount = lapCounter;
             sJumps = jumpsTotal;
         } catch (Throwable ignored) { }
+        // v1.9.16 桌面小组件刷新（节流：每 4 秒最多一次）
+        long nowMs = System.currentTimeMillis();
+        if (nowMs - lastWidgetRefreshMs > 4000L) {
+            lastWidgetRefreshMs = nowMs;
+            try {
+                Intent bw = new Intent(RecordWidgetProvider.ACTION_WIDGET_REFRESH);
+                bw.setPackage(getPackageName());
+                sendBroadcast(bw);
+            } catch (Throwable ignored) { }
+        }
         // v1.9.13 规则引擎评估（节流：每 3 秒最多一次）
         evaluateRules();
     }
+
+    private long lastWidgetRefreshMs = 0;
 
     // ===================== v1.9.13 声明式规则引擎 =====================
 

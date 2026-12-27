@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.gpshp.tracker"
-    android:versionCode="41"
-    android:versionName="1.9.15">
+    android:versionCode="42"
+    android:versionName="1.9.16">
+
+    <!-- v1.9.16 BETA 自动化出口权限：normal 级，供本机自动化调用，不开放坐标与轨迹读取 -->
+    <permission
+        android:name="com.gpshp.tracker.permission.CONTROL"
+        android:protectionLevel="normal" />
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
 
@@ -115,6 +120,52 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize" />
+
+        <!-- v1.9.16 BETA · 360° 卫星雷达（绿点 + 卫星信息，三源叠加） -->
+        <activity
+            android:name=".SkyActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- v1.9.16 · 快捷设置磁贴：一键开始 / 暂停 / 继续 -->
+        <service
+            android:name=".RecordTileService"
+            android:exported="true"
+            android:permission="android.permission.BIND_TILE_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- v1.9.16 · 桌面小组件（2×2） -->
+        <receiver
+            android:name=".RecordWidgetProvider"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.gpshp.tracker.action.WIDGET_REFRESH" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_record_info" />
+        </receiver>
+
+        <!-- v1.9.16 · 小组件点击与 BETA 自动化出口（AUTO_* 需手动开启 BETA 模块） -->
+        <receiver
+            android:name=".AutoActionReceiver"
+            android:exported="true"
+            android:permission="com.gpshp.tracker.permission.CONTROL">
+            <intent-filter>
+                <action android:name="com.gpshp.tracker.action.WIDGET_TOGGLE" />
+                <action android:name="com.gpshp.tracker.action.AUTO_START" />
+                <action android:name="com.gpshp.tracker.action.AUTO_PAUSE" />
+                <action android:name="com.gpshp.tracker.action.AUTO_RESUME" />
+                <action android:name="com.gpshp.tracker.action.AUTO_STOP" />
+                <action android:name="com.gpshp.tracker.action.AUTO_LAP" />
+                <action android:name="com.gpshp.tracker.action.AUTO_MARK" />
+                <action android:name="com.gpshp.tracker.action.AUTO_LOAD_ARCHIVE" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".TrackService"

@@ -1,11 +1,11 @@
 # GPSHP Tracker
 
-> 约 229 KB 的 Android 原生轨迹与运动记录器：免费 GNSS 定位、红线实时绘线、跑步 / 跳绳运动模式（配速 / 次数 / 计圈 / 语音 / 目标）、BLE 心率设备、免费街道 / 卫星双底图、全传感器融合、原样日志、GPX / KML / CSV 与活动图导出、新手引导、换机备份 / 恢复、GPX 导入、夜间模式与简单模式。无第三方库、无广告、无联网上传。
+> 约 297 KB 的 Android 原生轨迹与运动记录器：免费 GNSS 定位、红线实时绘线、跑步 / 跳绳运动模式（配速 / 次数 / 计圈 / 语音 / 目标）、BLE 心率设备、免费街道 / 卫星双底图、全传感器融合、原样日志、GPX / KML / CSV 与活动图导出、新手引导、换机备份 / 恢复、GPX 导入、夜间模式与简单模式。无第三方库、无广告、无联网上传。
 
 [![Platform](https://img.shields.io/badge/Android-7.0%20(API%2024)%20%E2%80%93%2016%20(API%2036)-3DDC84?logo=android&logoColor=white)](#)
 [![Language](https://img.shields.io/badge/Language-Java%208-orange)](#)
 [![Dependencies](https://img.shields.io/badge/Dependencies-none-blue)](#)
-[![APK](https://img.shields.io/badge/APK-~229%20KB-lightgrey)](#)
+[![APK](https://img.shields.io/badge/APK-~297%20KB-lightgrey)](#)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
 ## 特性
@@ -38,7 +38,9 @@
 - **通知栏快捷操作与桌面快捷方式**：前台通知带「暂停 / 继续」「停止并保存」；长按桌面图标可直接「开始记录轨迹」。
 - **实验性功能（BETA）容器**：类似系统「开发者选项」——不确定、不稳定的功能统一收进这里，不混入主界面正式功能；以后新增 BETA 功能只需在容器里加一项。需先在「更多功能 → 实验性功能（BETA）」开启总开关（默认关闭），主界面功能栏才出现「实验性功能」按钮；点开为底部浮层面板，默认关闭、离开页面 / 切后台 / 锁屏自动停止；**仅供应用内部使用，不向其他应用或外部设备开放任何 API / 接口**。首项实验：**向周围广播自己**（默认关闭，半径 10 / 30 / **50（默认）** / 100 / 200 米可选）：通过 BLE 广播（纯离线、无服务器、无配对）发送昵称、最近位置、运动状态与朝向；附近同样打开本页的 GPSHP 设备会在地图上以**与本机相同的箭头 + 光谱彩色 + 箭头下方昵称**显示（每台设备按地址分配稳定的光谱色相），列表同时显示状态、地理距离 / 方位或 RSSI 估算与信号强度；Android 12+ 需「附近的设备」权限。第二项实验：**插件系统（BETA，默认关闭）**：受控 Binder 网关，只允许在应用内逐个授权（按包名 + 签名证书 SHA-256 绑定）的第三方 App 读取状态摘要（不含坐标 / 轨迹）并控制已开始的记录（暂停 / 继续 / 计圈 / 停止并保存）；插件不能启动新记录、不能读取轨迹或坐标。网关服务在清单中 `enabled=false`，关闭插件系统（或关闭实验性功能总开关）即禁用组件并让已绑定插件的后续调用全部被拒；不动态加载插件代码。协议见 [PLUGIN_API.md](PLUGIN_API.md)。插件系统同时支持**JSON 声明式插件**（纯 JSON 文本、首部即 `{`、不加载代码）：内置插件「调试工具」默认安装（`type = debug`），插件系统开启后点开是一个 **Activity 可移动调试窗口**（Dialog 风格浮动窗口，按住标题栏拖动、× 关闭，不申请系统悬浮窗权限），实时显示底层全部采集信息：GNSS（坐标 / 海拔 / 精度 / 速度 / 航向 / 卫星 / 气压）、记录与运动指标、心率设备、全部传感器原始最新值与 SensorHub 摘要、系统状态与权限、插件状态、原样日志末尾；也可从文件加载其他 JSON 插件（`type = debug` 打开同一调试窗口，`type = overlay` 按字段白名单显示应用内声明浮窗，或 `type = control` 打开受控面板——在 JSON 里声明 `caps`（`status` / `control`）与 `actions`（`pause` / `resume` / `lap` / `stop`，无 `start`），打开前须用户逐项授权（默认只勾只读 `status`），授权绑定 JSON 内容指纹、内容改动即失效，面板每次点击都重新校验并走与网关相同的执行入口，最多 8 个）。插件系统关闭时内置与已加载的 JSON 插件全部不启用、调试窗口立即关闭。格式与字段见 [PLUGIN_API.md](PLUGIN_API.md) 第 6 节。
 - **记录体验**：暂停 / 继续、低功耗息屏降频、轨迹回放、速度着色、按天自动分段（默认关）、崩溃 / 被杀后恢复未保存轨迹（`recovery.data`）。
-- **极简体积**：29 个 Java 文件 + 极少量资源，无 AndroidX、无地图 SDK、无网络 / 图片 / 蓝牙 / 语音框架，APK 约 215 KB。
+- **快捷入口**：Android 7.0+ 原生快捷设置磁贴与 2×2 桌面小组件，下拉 / 桌面一键开始、暂停、继续记录，显示距离、用时与心率；BETA「Intent 自动化出口」默认关闭，开启后可响应本机 `AUTO_*` 广播。
+- **360° 卫星雷达（BETA，默认关闭）**：中心天顶、外圈地平的 360° 极坐标雷达图，绿点标卫星、点选查看方位 / 仰角 / 信噪比 / 星座 / 斜距；三源叠加——本机 GNSS/NMEA 实测、本地 TLE + SGP4/SDP4 轨道推算（CelesTrak 免费拉取或手动导入 `.tle` 离线使用）、用户自配 Web SDR 前端 API（KiwiSDR `/status` 或自定义 JSON / 文本卫星端点）；只读取节点，不上传本机坐标或轨迹。
+- **极简体积**：58 个 Java 文件 + 极少量资源，无 AndroidX、无第三方库、无地图 / 网络 / 图片SDK，APK 约 297 KB。
 
 ## 支持范围
 
@@ -199,16 +201,26 @@ src/com/gpshp/tracker/
   RawLogger.java                     原样日志与崩溃堆栈
   TrackExporter.java                 GPX / KML / CSV 导出
   PhotoStore.java                    活动图 PNG 保存到 CAMM PhotoAddress
+  NmeaSky.java                       NMEA GGA / GSA / GSV 解析与星历 / DOP 纯逻辑
+  Sgp4Core.java / Sgp4ElsetRec.java  Vallado SGP4/SDP4 轨道传播算法（Public Domain / Unlicense）
+  Sgp4.java                          TLE 解析、轨道传播、TEME→ECEF→方位仰角
+  TleStore.java                      CelesTrak 免费 TLE 拉取（6 小时节流）与本地缓存 / 导入
+  SdrNode.java                       Web SDR 前端 API 适配（KiwiSDR /status、JSON、纯文本）
+  SkyActivity.java                   360° 极坐标卫星雷达（绿点 + 卫星信息 + 三源叠加）
+  RecordTileService.java             快捷设置磁贴（一键开始 / 暂停 / 继续）
+  RecordWidgetProvider.java          2×2 桌面小组件（状态 / 距离 / 用时 / 心率）
+  AutoActionReceiver.java            小组件点击与 BETA 自动化 Intent 出口
 build.sh                             手工构建脚本（aapt2 → javac → d8 → zipalign → apksigner）
 CHANGELOG.md                         版本记录
 ```
 
 ## 版本记录
 
-当前版本 **v1.9.10**。完整历史见 [CHANGELOG.md](CHANGELOG.md)，主要包括：原样日志、保存策略重构、Android 7–16 存储与崩溃兼容、全传感器融合、双底图、缩放兜底与全缩放级别补瓦片、活动图导出补图、启动校准与罗盘画 8 字引导、静止防漂移与海拔保护、跑步 / 跳绳运动模式、BLE 心率设备与地图手环黄色距离箭头、罗盘抗抖动、面向普通用户的新手引导 / 后台保活自检 / 记录管理 / 换机备份恢复 / 分享 / GPX 导入 / 夜间模式 / 简单模式 / 低电量与定位异常提示 / 通知栏操作 / 实验性功能（BETA）容器·周围广播·插件系统网关·JSON 声明式插件·调试工具 Activity 可移动窗口·插件列表（JSON 插件逐项启用停用 + 第三方插件授权）·BETA 外置目录（BETA/plugins 插件发现）·JSON 受控插件（type = control，逐项授权 + 内容指纹绑定 + 受控面板）。JSON 插件弹窗改为自定义滚动列表（修复部分 ROM 上只显示说明不显示列表）。通知权限按系统版本统一判定（修复 Android 13 以下误报未授予）。
+当前版本 **v1.9.16**。完整历史见 [CHANGELOG.md](CHANGELOG.md)，主要包括：原样日志、保存策略重构、Android 7–16 存储与崩溃兼容、全传感器融合、双底图、缩放兜底与全缩放级别补瓦片、活动图导出补图、启动校准与罗盘画 8 字引导、静止防漂移与海拔保护、跑步 / 跳绳运动模式、BLE 心率设备与地图手环黄色距离箭头、罗盘抗抖动、面向普通用户的新手引导 / 后台保活自检 / 记录管理 / 换机备份恢复 / 分享 / GPX 导入 / 夜间模式 / 简单模式 / 低电量与定位异常提示 / 通知栏操作 / 实验性功能（BETA）容器·周围广播·插件系统网关·JSON 声明式插件·调试工具 Activity 可移动窗口·插件列表（JSON 插件逐项启用停用 + 第三方插件授权）·BETA 外置目录（BETA/plugins 插件发现）·JSON 受控插件（type = control，逐项授权 + 内容指纹绑定 + 受控面板）。JSON 插件弹窗改为自定义滚动列表（修复部分 ROM 上只显示说明不显示列表）。通知权限按系统版本统一判定（修复 Android 13 以下误报未授予）。
 
 ## 已知限制
 
+- 手机没有 SDR 射频前端：无法直接接收 1575.42 MHz GPS L1 射频，公开 Web SDR（KiwiSDR / WebSDR，10 kHz–30 MHz 短波）也不对外提供 GPS 卫星解调流。360° 雷达图中「本机 GNSS」是芯片实测，「TLE + SGP4」是本地轨道推算，Web SDR 节点仅在自建前端提供方位仰角时才会绘制对应点位；KiwiSDR `/status` 只显示该节点本地 GPS 跟踪数，不代表用户头顶的实时射频接收。
 - 室内、地下、金属遮挡等弱信号环境下，GNSS 仍可能出现漂移或定位失败；ZUPT 只能抑制「人没动却画线」，无法让卫星在室内定位。
 - 蓝色箭头指向磁北，与真北存在磁偏角；受磁干扰时可在室外手持画 8 字校准（进入应用会自动检测罗盘精度，也可在「传感器」面板点「传感器校准」重开）。
 - Esri 影像对部分区域 / 缩放级别没有覆盖，此时显示上一级放大影像或经纬网格。
