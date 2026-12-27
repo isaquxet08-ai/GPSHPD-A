@@ -1,5 +1,14 @@
 # 版本记录
 
+## v1.9.15
+
+- **修复加载菜单、加密存档、后台状态同步 + 终端 dl 私有命令**（47 个 Java 文件，APK 约 257 KB）。
+- **① 修复「加载按钮不见了」**：showRecordActions 从 `setMessage+setItems` 改为自定义 ScrollView 列表，避开部分 ROM 上不显示列表项的问题（与 v1.9.9 同类修复）。
+- **② 修复 .edata 加密存档加载**：TrackStore.isTrackFile 三通道同时列 .data/.edata；MainActivity.loadRecord / PlaybackActivity 弹密码框解密后加载。
+- **③ 修复后台切回按钮误显示「开始记录」**：isTrackingActive 优先读 TrackService.sRunning（同进程权威），syncTrackingFromService 同步 paused，替代不可靠的 getRunningServices(64)。
+- **④ 终端私有命令 `dl <存档名>`**：门面加 loadArchive + validArchiveName 文件名校验 + 广播通知 MainActivity 加载；shell.dex 加 dl 命令（10,976 字节）。
+- 版本 41 / 1.9.15，TestV1915（47）通过。
+
 ## v1.9.14
 
 - **扩展插件终端窗口（Shell）与 BETA 目录文件能力**（新增 ShellActivity，共 47 个 Java 文件，APK 约 257 KB）。

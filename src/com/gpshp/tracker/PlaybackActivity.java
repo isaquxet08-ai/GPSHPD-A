@@ -49,7 +49,43 @@ public class PlaybackActivity extends Activity {
             finish();
             return;
         }
-        data = GpshpData.parse(content);
+        if (TrackCipher.isEncrypted(content)) {
+            askPassword(file, content);
+            return;
+        }
+        buildFromPlain(file, content);
+    }
+
+    /** v1.9.15 加密存档回放：输密码解密后走正常回放流程。 */
+    private void askPassword(final String file, final String encrypted) {
+        final android.widget.EditText et = new android.widget.EditText(this);
+        et.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        et.setHint("存档密码");
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("加密存档 · " + file)
+                .setMessage("请输入密码解密后回放")
+                .setView(et)
+                .setPositiveButton("解密", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int w) {
+                        String plain = TrackCipher.decrypt(encrypted, et.getText().toString());
+                        if (plain == null) {
+                            Toast.makeText(PlaybackActivity.this, "密码错误或文件损坏", Toast.LENGTH_LONG).show();
+                            finish();
+                        } else {
+                            buildFromPlain(file, plain);
+                        }
+                    }
+                })
+                .setNegativeButton("取消", new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int w) { finish(); }
+                })
+                .setCancelable(false)
+                .show();
+    }
+
+    private void buildFromPlain(String file, String plain) {
+        data = GpshpData.parse(plain);
         if (data.points.isEmpty()) {
             Toast.makeText(this, "该记录无轨迹点（可能为室内跳绳）", Toast.LENGTH_LONG).show();
             finish();

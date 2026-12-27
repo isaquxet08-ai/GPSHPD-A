@@ -248,6 +248,42 @@ class GpshpHostImpl implements GpshpHost {
         return f.delete();
     }
 
+    // ===================== v1.9.15 dl 私有命令：加载存档 =====================
+
+    @Override
+    public boolean loadArchive(String name) {
+        if (!alive || ctx == null) return false;
+        if (!validArchiveName(name)) return false;
+        try {
+            ctx.getSharedPreferences("gpshp_state", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("pending_load_archive", name)
+                    .apply();
+            ctx.sendBroadcast(new Intent(MainActivity.ACTION_LOAD_ARCHIVE)
+                    .setPackage(ctx.getPackageName()));
+            return true;
+        } catch (Throwable t) {
+            RawLogger.error(ctx, "EXT_LOAD_ARCHIVE", t);
+            return false;
+        }
+    }
+
+    /** 纯文件名校验（不含路径分隔符、不含 ..、不超过 128 字符、须为 .data/.edata）。 */
+    static boolean validArchiveName(String name) {
+        if (name == null) return false;
+        String n = name.trim();
+        if (n.length() < 6 || n.length() > 128) return false;
+        if (n.indexOf('/') >= 0 || n.indexOf('\\') >= 0 || n.contains("..")) return false;
+        for (int i = 0; i < n.length(); i++) {
+            char c = n.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
+            if (!ok) return false;
+        }
+        String low = n.toLowerCase(java.util.Locale.US);
+        return low.endsWith(".data") || low.endsWith(".edata");
+    }
+
     // ---- 路径解析（纯逻辑，可单测） ----
 
     /**

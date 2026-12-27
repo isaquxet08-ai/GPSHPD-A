@@ -752,3 +752,10 @@ APK 使用本地生成的调试密钥（gpshp-debug.jks）签名，可直接安�
   · 所有文件操作走门面（betaLs/betaCat/betaWrite 等），不持有 Context；
   · onLoad 自报 id=shell / name=BETA 终端 / version=1.0。
 - 体积：APK 263,109 字节（约 257 KB），versionCode 40 / 1.9.14，47 个 Java 文件，原调试签名不变，可覆盖安装。
+
+三十六、v1.9.15（versionCode 41）—— 加载菜单修复、加密存档加载、后台状态同步、dl 私有命令
+- ① 修复「加载按钮不见了」（原始 bug）：showRecordActions 原用 AlertDialog.Builder.setMessage(stats) + setItems(actions)，在部分 ROM 上只显示说明文字、不显示列表项（与 v1.9.9 JSON 插件弹窗同类 ROM bug）。改为自定义 ScrollView 列表：顶部说明行（记录名 + 统计/加密提示）+ 6 行可点击 TextView（「▶ 加载这条记录」绿色高亮 / 回放 / 编辑加密 / 重命名 / 删除 / 分享摘要）+ 取消按钮，彻底避开 setItems 渲染问题。动作分发抽到 handleRecordAction。
+- ② 修复加密存档 .edata 无法加载：TrackStore 新增 isTrackFile(name)（匹配 .data 与 .edata），listSummaries 三通道（直接存储/SAF/MediaStore）全部改用 isTrackFile，加密存档现可出现在记录管理列表；MainActivity.loadRecord 检测 TrackCipher.isEncrypted → askLoadPassword 弹密码框解密 → applyLoadedData 走同一套加载流程；PlaybackActivity 同样补 askPassword 支持加密存档回放；showRecordActions 统计行对加密文件显示「（已加密存档，加载时需输入密码）」，避免解析密文报错。
+- ③ 修复后台切回按钮误显示「开始记录」（原始 bug）：根因为 MainActivity.onCreate/onResume 用 ActivityManager.getRunningServices(64) 判定服务是否运行，部分 ROM 后台切回时漏报前台服务，导致 tracking=false → setTracking(false) → 按钮变「开始记录」且 paused、定位看门狗被清空。新增 isTrackingActive()：优先读 TrackService.sRunning（静态 volatile，同进程权威，服务 publishPluginSnapshot 持续同步），getRunningServices 仅作进程刚重建时的兜底；新增 syncTrackingFromService() 同时同步 paused = TrackService.sPaused，onCreate/onResume 统一调用。
+- ④ 终端私有命令 dl（加载存档）：GpshpHost 加 loadArchive(String name) 门面方法；GpshpHostImpl 实现 validArchiveName 纯文件名校验（仅 a-z A-Z 0-9 _ . -、不含路径分隔符与 ..、须 .data/.edata、≤128 字符），校验通过后写 gpshp_state 的 pending_load_archive 并发送ACTION_LOAD_ARCHIVE 广播；MainActivity 注册 loadArchiveReceiver 消费 pending 调 loadRecord，onResume 再兜底消费一次（防止广播时 Activity 未注册）；shell.dex 新增 dl <存档名> 命令（无参显示用法），help 增加「私有命令（GPSHP）」分节。加密存档加载时同样弹密码框。
+- 体积：APK 263,109 字节（约 257 KB），versionCode 41 / 1.9.15，47 个 Java 文件；shell.dex 10,976 字节，原调试签名不变，可覆盖安装。

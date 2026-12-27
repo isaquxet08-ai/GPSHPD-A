@@ -102,4 +102,14 @@ public interface GpshpHost {
 
     /** 删除文件或空目录（相对 cwd）。 */
     boolean betaRm(String relPath);
+
+    /**
+     * v1.9.15 私有命令后端：加载 GPSHP/data/ 下的轨迹存档到主界面。
+     * 仅允许纯文件名（a-z A-Z 0-9 _ . -，不含路径分隔符与 ..），
+     * 支持 .data 与 .edata；加密存档由宿主弹密码框解密后加载。
+     *
+     * @param name 存档文件名（如 "20261227_120000.data"）
+     * @return true 表示请求已送达宿主
+     */
+    boolean loadArchive(String name);
 }

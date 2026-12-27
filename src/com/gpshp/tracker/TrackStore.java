@@ -185,6 +185,13 @@ public class TrackStore {
         }
     }
 
+    /** v1.9.15 是否是可列出的轨迹存档文件（.data 原文 / .edata 加密）。 */
+    public static boolean isTrackFile(String name) {
+        if (name == null) return false;
+        String n = name.toLowerCase(java.util.Locale.US);
+        return n.endsWith(".data") || n.endsWith(".edata");
+    }
+
     /** 只列文件名/大小/修改时间，不预读全部内容，避免历史记录列表 OOM 或 ANR 崩溃。 */
     public static List<Summary> listSummaries(Context ctx) {
         Map<String, Summary> map = new LinkedHashMap<>();
@@ -192,7 +199,7 @@ public class TrackStore {
             File[] files = publicDataDir().listFiles();
             if (files != null) {
                 for (File f : files) {
-                    if (f.isFile() && f.getName().toLowerCase().endsWith(".data")) {
+                    if (f.isFile() && isTrackFile(f.getName())) {
                         map.put(f.getName(), new Summary(f.getName(), f.getAbsolutePath(), f.lastModified(), f.length()));
                     }
                 }
@@ -215,7 +222,7 @@ public class TrackStore {
                         if (c != null) {
                             while (c.moveToNext()) {
                                 String name = c.getString(1);
-                                if (name != null && name.toLowerCase().endsWith(".data") && !map.containsKey(name)) {
+                                if (isTrackFile(name) && !map.containsKey(name)) {
                                     map.put(name, new Summary(name, "GPSHP/data", c.getLong(2), c.getLong(3)));
                                 }
                             }
@@ -236,7 +243,7 @@ public class TrackStore {
                     if (c != null) {
                         while (c.moveToNext()) {
                             String name = c.getString(0);
-                            if (name != null && name.toLowerCase().endsWith(".data") && !map.containsKey(name)) {
+                            if (isTrackFile(name) && !map.containsKey(name)) {
                                 map.put(name, new Summary(name, "Download/GPSHP/data", c.getLong(1) * 1000L, c.getLong(2)));
                             }
                         }

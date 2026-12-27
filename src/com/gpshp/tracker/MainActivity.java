@@ -64,6 +64,8 @@ public class MainActivity extends Activity {
     private static final int REQ_JSON_PLUGIN = 108;
     /** 桌面长按图标快捷方式「开始记录」的启动 action。 */
     public static final String ACTION_START_RECORD = "com.gpshp.tracker.action.START_RECORD";
+    /** v1.9.15 扩展插件终端 dl 命令加载存档广播（仅本应用内）。 */
+    public static final String ACTION_LOAD_ARCHIVE = "com.gpshp.tracker.action.LOAD_ARCHIVE";
 
     private TileMapView mapView;
     private Button btnRecord, btnSave, btnContinue, btnPause, btnReplay, btnMapMode, btnWorkout, btnLap;
@@ -235,6 +237,30 @@ public class MainActivity extends Activity {
             sensorUiHandler.postDelayed(this, 1000);
         }
     };
+
+    /** v1.9.15 扩展终端 dl 命令：收到加载存档请求后读 pending 并加载。 */
+    private final BroadcastReceiver loadArchiveReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            consumePendingArchive();
+        }
+    };
+
+    private void consumePendingArchive() {
+        try {
+            SharedPreferences sp = getSharedPreferences("gpshp_state", MODE_PRIVATE);
+            String name = sp.getString("pending_load_archive", "");
+            if (name == null || name.isEmpty()) return;
+            sp.edit().remove("pending_load_archive").apply();
+            if (GpshpHostImpl.validArchiveName(name) && TrackStore.read(this, name) != null) {
+                loadRecord(name);
+                RawLogger.write(this, "EVENT", "EXT_DL_LOAD|file=" + name);
+            } else {
+                Toast.makeText(this, "存档不存在：" + name, Toast.LENGTH_LONG).show();
+            }
+        } catch (Throwable t) {
+            RawLogger.error(this, "EXT_DL_LOAD", t);
+        }
+    }
 
     private final BroadcastReceiver receiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -658,8 +684,8 @@ public class MainActivity extends Activity {
         filter.addAction(TrackService.ACTION_WORKOUT_TICK);
         filter.addAction(TrackService.ACTION_HR_INFO);
         registerReceiver(receiver, filter);
-        tracking = isServiceRunning();
-        setTracking(tracking);
+        registerReceiver(loadArchiveReceiver, new IntentFilter(ACTION_LOAD_ARCHIVE));
+        syncTrackingFromService();
         updateStats();
         refreshTitleAccount();
         RawLogger.write(this, "EVENT", "ACTIVITY_CREATE|serviceRunning=" + tracking
@@ -906,6 +932,21 @@ public class MainActivity extends Activity {
             if (TrackService.class.getName().equals(info.service.getClassName())) return true;
         }
         return false;
+    }
+
+    /** v1.9.15 真实记录状态判定：优先读 TrackService 的静态快照（同进程，服务每次 publishPluginSnapshot
+     *  同步 sRunning/sPaused，权威且不受 ActivityManager 后台列表限制）。
+     *  旧版只用 getRunningServices(64)，部分 ROM 在后台切回时会漏报前台服务，导致按钮误显示「开始记录」。 */
+    private boolean isTrackingActive() {
+        if (TrackService.sRunning) return true;
+        return isServiceRunning();
+    }
+
+    /** v1.9.15 回到前台/启动时同步暂停状态，避免 UI 与服务真实状态脱节。 */
+    private void syncTrackingFromService() {
+        paused = TrackService.sPaused;
+        tracking = isTrackingActive();
+        setTracking(tracking);
     }
 
     private void startTrackingService() {
@@ -1337,38 +1378,82 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** v1.9.15 记录操作菜单：自定义 ScrollView 列表，避开部分 ROM 上 AlertDialog.setMessage+setItems
+     *  只显示说明、不显示列表项的问题（与 v1.9.9 JSON 插件列表同类修复）。 */
     private void showRecordActions(final TrackStore.Summary e) {
         String content = TrackStore.read(this, e.name);
-        String stats = content == null ? "（读取失败）" : PublicSupport.recordStatsLine(GpshpData.parse(content));
+        String stats;
+        if (content == null) stats = "（读取失败）";
+        else if (TrackCipher.isEncrypted(content)) stats = "（已加密存档，加载时需输入密码）";
+        else stats = PublicSupport.recordStatsLine(GpshpData.parse(content));
+
+        boolean night = isNightPref();
+        int fg = Color.parseColor(night ? "#E0E0E0" : "#212121");
+        int sub = Color.parseColor(night ? "#BDBDBD" : "#616161");
+        int sep = Color.parseColor(night ? "#3A3A3A" : "#E0E0E0");
+
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(8), dp(16), dp(8));
+
+        TextView info = new TextView(this);
+        info.setText(e.name + "\n" + stats);
+        info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        info.setTextColor(sub);
+        info.setPadding(0, 0, 0, dp(6));
+        box.addView(info);
+        View line = new View(this);
+        line.setBackgroundColor(sep);
+        line.setLayoutParams(new LinearLayout.LayoutParams(MATCH_PARENT, dp(1)));
+        box.addView(line);
+
         final String[] actions = {"加载这条记录", "回放轨迹（独立窗口）", "编辑 / 加密", "重命名", "删除", "分享摘要"};
+        for (int i = 0; i < actions.length; i++) {
+            final int which = i;
+            TextView row = new TextView(this);
+            row.setText((which == 0 ? "▶ " : "· ") + actions[which]);
+            row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            row.setTextColor(which == 0 ? Color.parseColor("#4CAF50")
+                    : (which == 4 ? Color.parseColor("#E57373") : fg));
+            row.setPadding(dp(4), dp(13), dp(4), dp(13));
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { handleRecordAction(e, which); }
+            });
+            box.addView(row);
+            if (i < actions.length - 1) {
+                View d = new View(this);
+                d.setBackgroundColor(sep);
+                d.setLayoutParams(new LinearLayout.LayoutParams(MATCH_PARENT, dp(1)));
+                box.addView(d);
+            }
+        }
+        sv.addView(box);
         new AlertDialog.Builder(this)
-                .setTitle(e.name)
-                .setMessage(stats)
-                .setItems(actions, new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int which) {
-                        if (which == 0) {
-                            loadRecord(e.name);
-                            Toast.makeText(MainActivity.this,
-                                    "加载完成，可继续记录或导出", Toast.LENGTH_SHORT).show();
-                        } else if (which == 1) {
-                            // v1.9.13 独立回放窗口
-                            startActivity(new Intent(MainActivity.this, PlaybackActivity.class)
-                                    .putExtra(PlaybackActivity.EXTRA_FILE, e.name));
-                        } else if (which == 2) {
-                            // v1.9.13 编辑 / 加密
-                            startActivity(new Intent(MainActivity.this, TrackEditorActivity.class)
-                                    .putExtra(TrackEditorActivity.EXTRA_FILE, e.name));
-                        } else if (which == 3) {
-                            showRenameDialog(e);
-                        } else if (which == 4) {
-                            confirmDeleteRecord(e);
-                        } else {
-                            shareRecordSummary(e.name);
-                        }
-                    }
-                })
+                .setTitle("记录操作 · " + e.name)
+                .setView(sv)
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    private void handleRecordAction(final TrackStore.Summary e, int which) {
+        if (which == 0) {
+            loadRecord(e.name);
+        } else if (which == 1) {
+            // v1.9.13 独立回放窗口
+            startActivity(new Intent(MainActivity.this, PlaybackActivity.class)
+                    .putExtra(PlaybackActivity.EXTRA_FILE, e.name));
+        } else if (which == 2) {
+            // v1.9.13 编辑 / 加密
+            startActivity(new Intent(MainActivity.this, TrackEditorActivity.class)
+                    .putExtra(TrackEditorActivity.EXTRA_FILE, e.name));
+        } else if (which == 3) {
+            showRenameDialog(e);
+        } else if (which == 4) {
+            confirmDeleteRecord(e);
+        } else {
+            shareRecordSummary(e.name);
+        }
     }
 
     private void loadRecord(String fileName) {
@@ -1378,22 +1463,55 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "读取失败：" + fileName, Toast.LENGTH_LONG).show();
                 return;
             }
-            loadedData = GpshpData.parse(content);
-            currentFileName = fileName;
-            resetLiveStats();
-            mapView.setTrack(loadedData, true);
-            mapView.setAccount(loadedData.accountName, loadedData.accountId);
-            mapView.setSaveNotice("已加载 " + fileName);
-            tvStatus.setText("文件：" + TrackStore.locationDescription(this) + "/" + fileName);
-            updateStats();
-            refreshTitleAccount();
-            setTracking(tracking);
-            RawLogger.write(MainActivity.this, "EVENT", "HISTORY_LOAD_OK|file=" + fileName
-                    + "|points=" + loadedData.points.size());
+            if (TrackCipher.isEncrypted(content)) {
+                askLoadPassword(fileName, content);
+                return;
+            }
+            applyLoadedData(fileName, content);
         } catch (Throwable t) {
             RawLogger.error(this, "HISTORY_LOAD_FAILED", t);
             Toast.makeText(this, "加载失败：" + t.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    /** v1.9.15 加密存档加载：弹密码框解密后走同一套加载流程。 */
+    private void askLoadPassword(final String fileName, final String encrypted) {
+        final EditText et = new EditText(this);
+        et.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        et.setHint("存档密码");
+        new AlertDialog.Builder(this)
+                .setTitle("加密存档 · " + fileName)
+                .setMessage("请输入密码解密后加载")
+                .setView(et)
+                .setPositiveButton("加载", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        String plain = TrackCipher.decrypt(encrypted, et.getText().toString());
+                        if (plain == null) {
+                            Toast.makeText(MainActivity.this, "密码错误或文件损坏", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        applyLoadedData(fileName, plain);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void applyLoadedData(String fileName, String content) {
+        loadedData = GpshpData.parse(content);
+        currentFileName = fileName;
+        resetLiveStats();
+        mapView.setTrack(loadedData, true);
+        mapView.setAccount(loadedData.accountName, loadedData.accountId);
+        mapView.setSaveNotice("已加载 " + fileName);
+        tvStatus.setText("文件：" + TrackStore.locationDescription(this) + "/" + fileName);
+        updateStats();
+        refreshTitleAccount();
+        setTracking(tracking);
+        Toast.makeText(this, "加载完成，可继续记录或导出", Toast.LENGTH_SHORT).show();
+        RawLogger.write(MainActivity.this, "EVENT", "HISTORY_LOAD_OK|file=" + fileName
+                + "|points=" + loadedData.points.size());
     }
 
     private void showRenameDialog(final TrackStore.Summary e) {
@@ -4041,8 +4159,9 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         tvStatus.setText("存储位置：" + TrackStore.locationDescription(this));
-        tracking = isServiceRunning();
-        setTracking(tracking);
+        syncTrackingFromService();
+        // v1.9.15 兜底：广播发出时 Activity 可能尚未注册，回到前台再消费一次 pending
+        consumePendingArchive();
         // 新手引导未完成时不主动弹系统权限框，由引导第 2 屏或「开始记录」按钮触发
         if (getSharedPreferences(PREF, MODE_PRIVATE).getBoolean("onboarding_done", false)) {
             ensurePermissions();
@@ -5087,6 +5206,7 @@ public class MainActivity extends Activity {
         }
         RawLogger.flushNow();
         try { unregisterReceiver(receiver); } catch (Throwable ignored) { }
+        try { unregisterReceiver(loadArchiveReceiver); } catch (Throwable ignored) { }
         super.onDestroy();
     }
 }
