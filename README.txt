@@ -723,3 +723,32 @@ APK 使用本地生成的调试密钥（gpshp-debug.jks）签名，可直接安�
 - ⑤ 声明式规则引擎：新增 RuleEngine（条件→动作评估，支持 distance/speed/heartRate/points/duration 五种 metric + >=/>/<=/</== 五种 op + every/once 触发模式 + 单调递增 metric 周期触发）+ RuleParser（用 MiniJson 解析 JSON 规则文件）；规则文件放 GPSHP/BETA/plugins/rules/*.json；TrackService 新增 loadRules/evaluateRules/executeRuleAction 方法，startTracking 时加载规则 + resetAll，publishPluginSnapshot 后评估（节流 3 秒），触发动作 lap/pause/resume/mark/stop/field；Experimental 新增 ID_RULES 模块 + isEnabled/setEnabled 方法；BETA 面板新增规则引擎区块（开关按钮 + 状态文本 + 目录提示）；BetaDir 新增 listRuleFiles/readRuleFile/rulesDir。
 - ⑥ 轨迹加密存储：见④ TrackCipher + TrackEditorActivity；加密格式 GPENC1|base64(IV+ciphertext)，密码只存本机偏好不联网；密码强度校验 ≥6 位含字母+数字。
 - 体积：APK 259,013 字节（约 253 KB），versionCode 39 / 1.9.13，46 个 Java 文件，原调试签名不变，可覆盖安装。
+
+三十五、v1.9.14（versionCode 40）—— 扩展插件终端窗口（Shell）与 BETA 目录文件能力
+- 背景：v1.9.13 闭环了 DEX 扩展加载链路，但测试插件（demo_ext.dex）只有自定义 help/status/all 命令，不直观。用户希望有一个「点开是命令行窗口、用 Linux 通用指令」的测试形态，让 DEX 扩展能力真正可玩。
+- 门面 GpshpHost 新增 7 个 BETA 目录文件方法（v1.9.14）：
+  · betaCwd()：当前工作目录（相对 BETA 根，根返回 ""）；
+  · betaCd(relPath)：切换目录（相对路径，支持 . 与 ..，canonical 校验不越界 BETA 根）；
+  · betaLs(relPath)：列目录（目录排前、文件名排序，目录后加 /）；
+  · betaCat(relPath)：读文件（上限 64 KB）；
+  · betaWrite(relPath, content)：写文件（覆盖，上限 64 KB，不允许写 BETA 根本身）；
+  · betaMkdir(relPath)：建目录（含父目录）；
+  · betaRm(relPath)：删文件或空目录（不允许删 BETA 根）。
+  · 路径校验：resolveSegments 把 cwd + relPath 拆段规范化（遇 . 跳过、遇 .. 弹栈），若 .. 导致栈空（越界 BETA 根）返回 null；fileUnderBeta 做 canonical path startsWith 校验双重防护。
+  · 仅直接存储模式可用（TrackStore.hasDirectAccess），SAF/MediaStore 模式返回错误（终端是 Unix 文件系统概念，SAF 无 File 抽象）。
+- 新增 ShellActivity（终端窗口，47 个 Java 文件）：
+  · 全屏终端式 UI：顶部标题栏（插件名 + 关闭）+ 中间滚动输出区（MONOSPACE 黑底绿字 #0D0D0D/#4CAF50）+ 底部输入行（提示符 gpshp:cwd$ + EditText）；
+  · onCreate 从 Intent 取 dex 路径 + id + name → ExtLoader.load 加载 → 拿 IGpshpExtension 实例 + GpshpHostImpl 门面；
+  · 用户输入命令 → 拆 cmd + args → ext.onCommand(cmd, args) → 追加输出 + 提示符；
+  · 宿主特殊命令：clear 清屏、exit/quit 关闭、history 显示命令历史；
+  · 上下键（DPAD_UP/DOWN）浏览历史命令；
+  · 输出超长自动截断（保留尾部 64 KB），Spannable 高亮提示符（#8BC34A）与错误（#FF5252）；
+  · onDestroy 调 host.invalidate() + ExtLoader.unload 释放插件；
+  · Manifest 注册 exported=false + windowSoftInputMode=adjustResize。
+- MainActivity 改动：扩展插件详情「加载执行」按钮改为「打开终端」，启动 ShellActivity（传 dex 绝对路径 + id + name）；原 showExtCommandDialog 保留作兼容。
+- 新增 shell.dex 测试插件（独立 .dex 文件，约 10 KB）：
+  · 实现 IGpshpExtension，onCommand 解析 Linux 通用指令：pwd / ls / cd / cat / echo（支持 > 与 >> 重定向）/ mkdir / rm / rmdir / touch / grep / head / tail / wc / find（递归）/ tree（树形）/ cp / mv / whoami / status / version / help；
+  · clear / exit / history 由宿主 ShellActivity 拦截，不到 onCommand；
+  · 所有文件操作走门面（betaLs/betaCat/betaWrite 等），不持有 Context；
+  · onLoad 自报 id=shell / name=BETA 终端 / version=1.0。
+- 体积：APK 263,109 字节（约 257 KB），versionCode 40 / 1.9.14，47 个 Java 文件，原调试签名不变，可覆盖安装。

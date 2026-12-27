@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.gpshp.tracker"
-    android:versionCode="39"
-    android:versionName="1.9.13">
+    android:versionCode="40"
+    android:versionName="1.9.14">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
 
@@ -107,6 +107,14 @@
             android:name=".TrackEditorActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- v1.9.14 扩展插件终端：由扩展插件详情「打开终端」启动，全屏终端式 UI，
+             ExtLoader.load 加载 .dex 后 onCommand 转发命令；不导出 -->
+        <activity
+            android:name=".ShellActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize" />
 
         <service
             android:name=".TrackService"

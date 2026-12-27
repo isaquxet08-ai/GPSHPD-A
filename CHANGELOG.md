@@ -1,5 +1,14 @@
 # 版本记录
 
+## v1.9.14
+
+- **扩展插件终端窗口（Shell）与 BETA 目录文件能力**（新增 ShellActivity，共 47 个 Java 文件，APK 约 257 KB）。
+- **门面 GpshpHost 新增 7 个 BETA 目录文件方法**：betaCwd/betaCd/betaLs/betaCat/betaWrite/betaMkdir/betaRm。路径校验 resolveSegments（拆段规范化 + .. 越界返回 null）+ canonical startsWith 双重防护。仅直接存储模式可用。
+- **新增 ShellActivity**：全屏终端式 UI（MONOSPACE 黑底绿字），ExtLoader.load 加载 DEX，输入命令→onCommand→输出，clear/exit/history 宿主拦截，上下键浏览历史。
+- **新增 shell.dex 测试插件**（独立 .dex，约 10 KB）：实现 20 个 Linux 通用指令（pwd/ls/cd/cat/echo/mkdir/rm/touch/grep/head/tail/wc/find/tree/cp/mv/whoami/status/version/help），echo 支持 > 与 >> 重定向。
+- **MainActivity**：扩展插件详情「加载执行」→「打开终端」，启动 ShellActivity。
+- 版本 40 / 1.9.14，TestV1914（80）通过。
+
 ## v1.9.13
 
 - **大版本：一次性交付 6 项新功能**（新增 6 个 Java 文件，共 46 个，APK 约 253 KB）。

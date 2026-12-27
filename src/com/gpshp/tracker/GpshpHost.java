@@ -77,4 +77,29 @@ public interface GpshpHost {
      * @return true 表示写入成功
      */
     boolean setField(String key, String value);
+
+    // ===================== BETA 目录文件系统（v1.9.14） =====================
+    //  仅限 GPSHP/BETA/ 及其子目录；路径校验 .. 不越界；仅直接存储模式可用。
+    //  为终端式扩展插件（shell.dex）提供 ls/cat/pwd 等指令的后端。
+
+    /** 当前工作目录（相对 BETA 根的路径，根目录返回 ""，如 "plugins" 或 "plugins/rules"）。 */
+    String betaCwd();
+
+    /** 切换工作目录（相对路径，支持 .. 与 /；校验最终路径不越界 BETA 根）。 */
+    boolean betaCd(String relPath);
+
+    /** 列出目录内容（相对 cwd；null 表示当前目录）。每行一个条目，目录后加 /。失败返回错误说明。 */
+    String betaLs(String relPath);
+
+    /** 读文件内容（相对 cwd）。失败返回 null。 */
+    String betaCat(String relPath);
+
+    /** 写文件（相对 cwd，覆盖）。 */
+    boolean betaWrite(String relPath, String content);
+
+    /** 创建目录（相对 cwd，含父目录）。 */
+    boolean betaMkdir(String relPath);
+
+    /** 删除文件或空目录（相对 cwd）。 */
+    boolean betaRm(String relPath);
 }

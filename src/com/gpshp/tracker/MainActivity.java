@@ -3083,7 +3083,7 @@ public class MainActivity extends Activity {
         ExtGrant.Grant g = ExtGrant.grantFor(this, id);
         final boolean granted = ExtGrant.grantUsable(g, sha);
         String[] meta = ExtGrant.metaFor(this, id);
-        String name = meta != null && meta.length > 1 && !meta[1].isEmpty() ? meta[1] : id;
+        final String name = meta != null && meta.length > 1 && !meta[1].isEmpty() ? meta[1] : id;
         String ver = meta != null && meta.length > 2 && !meta[2].isEmpty() ? meta[2] : "1.0";
         String msg = "文件：" + dexFile.getName() + "\n"
                 + "id：" + id + "\n"
@@ -3107,20 +3107,18 @@ public class MainActivity extends Activity {
                         refreshExtUi();
                     }
                 })
-                .setNeutralButton("加载执行", new DialogInterface.OnClickListener() {
+                .setNeutralButton("打开终端", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
                         if (!granted) {
-                            Toast.makeText(MainActivity.this, "请先授权后再加载执行", Toast.LENGTH_SHORT).show();
+                            Toast.makeText(MainActivity.this, "请先授权后再打开终端", Toast.LENGTH_SHORT).show();
                             return;
                         }
-                        GpshpHostImpl host = new GpshpHostImpl(MainActivity.this);
-                        ExtLoader.Result r = ExtLoader.load(MainActivity.this, dexFile, host);
-                        if (!r.ok()) {
-                            Toast.makeText(MainActivity.this, "加载失败：" + r.error, Toast.LENGTH_LONG).show();
-                            return;
-                        }
-                        Toast.makeText(MainActivity.this, "加载成功，输入命令执行", Toast.LENGTH_SHORT).show();
-                        showExtCommandDialog(r.extension, host, id);
+                        // v1.9.14 启动 ShellActivity 终端窗口，由 Activity 自行 ExtLoader.load
+                        android.content.Intent si = new android.content.Intent(MainActivity.this, ShellActivity.class)
+                                .putExtra(ShellActivity.EXTRA_DEX_PATH, dexFile.getAbsolutePath())
+                                .putExtra(ShellActivity.EXTRA_PLUGIN_ID, id)
+                                .putExtra(ShellActivity.EXTRA_PLUGIN_NAME, name);
+                        startActivity(si);
                     }
                 })
                 .setNegativeButton("关闭", null)
