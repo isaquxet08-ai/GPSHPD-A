@@ -80,7 +80,7 @@ public final class Experimental {
                     false, false),
             // v1.9.16 360° 卫星雷达：三源同屏，Web SDR 由用户自行配置，默认关闭。
             new Module(ID_SKY, "360° 卫星雷达（Web SDR / TLE）",
-                    "360° 极坐标雷达图，绿点标注卫星，点选查看方位、仰角、信噪比与星座。三源叠加：本机 GNSS/NMEA 实测、本地 TLE + SGP4 轨道推算（可从 CelesTrak 免费拉取或手动导入 .tle 离线使用）、用户自行配置的 Web SDR 前端 API（支持 KiwiSDR /status 与自定义 JSON/文本卫星端点）。手机无 SDR 射频前端，公开 Web SDR 不提供 GPS L1 解调流；节点仅读取不上传本机数据。默认关闭。",
+                    "360° 极坐标雷达图，绿点标注卫星，点选查看方位、仰角、信噪比与星座。用手机实时经纬度 + 姿态传感器（手机仰角与方位）计算头顶视场内的卫星；三源叠加：本机 GNSS/NMEA 实测、本地 TLE + SGP4 轨道推算（可从 CelesTrak 免费拉取或手动导入 .tle 离线使用）、用户自行配置的 Web SDR 前端 API（支持 KiwiSDR /status 与自定义 JSON/文本卫星端点）。手机无 SDR 射频前端，公开 Web SDR 不提供 GPS L1 解调流；节点仅读取不上传本机数据。默认关闭。",
                     false, false),
             // v1.9.16 Intent 自动化出口：默认关闭。
             new Module(ID_AUTOMATION, "Intent 自动化出口",

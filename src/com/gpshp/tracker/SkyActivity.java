@@ -11,6 +11,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.location.GnssStatus;
 import android.location.Location;
+import android.location.LocationListener;
 import android.location.LocationManager;
 import android.location.OnNmeaMessageListener;
 import android.net.Uri;
@@ -18,6 +19,10 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -40,6 +45,8 @@ import java.util.List;
  * v1.9.16 BETA · 360° 卫星雷达图（绿点 + 卫星信息）。
  *
  * 中心为天顶（90°），外圈为地平（0°），正北朝上，顺时针 0–360°。
+ * v1.9.17：观测点用手机实时经纬度（GPS/网络持续更新），头顶筛选用手机
+ * 当前指向（加速度计 + 磁力计求出的方位与仰角）作圆锥视场，雷达图画准星。
  * 三源同屏叠加：
  *  · 本机 GNSS / NMEA：真实射频接收到的卫星（绿点，白边 = 参与定位）；
  *  · 本地 TLE + SGP4：此刻头顶理论可见的全部卫星（空心青点）；
@@ -63,10 +70,24 @@ public class SkyActivity extends Activity {
     private List<Sgp4.Sat> tleSats = new ArrayList<>();
     private double obsLat = 0, obsLon = 0, obsAltKm = 0;
     private boolean hasObs = false;
+    private boolean liveLoc = false;      // 观测点来自手机实时定位
+    private long lastLocMs = 0;
+    private String locSource = "";
+
+    // v1.9.17 手机姿态（实时仰角 + 方位）
+    private SensorManager sensorMgr;
+    private SensorEventListener sensorCb;
+    private final float[] acc = new float[3], mag = new float[3];
+    private final float[] rot = new float[9];
+    private volatile PhoneAttitude.Aim phoneAim;
+    private long lastAimDrawMs = 0;
+    private int aimAxis = PhoneAttitude.AXIS_TOP;
+    private int coneDeg = 30;
 
     private TextView tvHead, tvSub, tvNote;
     private RadarView radar;
     private LocationManager lm;
+    private LocationListener locCb;
     private GnssStatus.Callback gnssCb;
     private OnNmeaMessageListener nmeaCb;
 
@@ -115,7 +136,7 @@ public class SkyActivity extends Activity {
         root.addView(tvHead);
 
         tvSub = new TextView(this);
-        tvSub.setText("中心 = 天顶 90°，外圈 = 地平 0°，正北朝上；点绿点看卫星信息");
+        tvSub.setText("中心 = 天顶 90°，外圈 = 地平 0°，正北朝上；手机实时经纬度 + 仰角指向，点绿点看卫星信息");
         tvSub.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10);
         tvSub.setTextColor(dim);
         root.addView(tvSub);
@@ -138,10 +159,13 @@ public class SkyActivity extends Activity {
         row1.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout row3 = new LinearLayout(this);
+        row3.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.addView(row1);
         col.addView(row2);
+        col.addView(row3);
         bar.addView(col, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -186,12 +210,55 @@ public class SkyActivity extends Activity {
         });
         row2.addView(btnList, btnParams());
 
+        final Button btnAim = miniBtn("瞄准：手机顶部", night);
+        btnAim.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                aimAxis = (aimAxis == PhoneAttitude.AXIS_TOP)
+                        ? PhoneAttitude.AXIS_SCREEN : PhoneAttitude.AXIS_TOP;
+                btnAim.setText(aimAxis == PhoneAttitude.AXIS_TOP
+                        ? "瞄准：手机顶部" : "瞄准：屏幕正面");
+                phoneAim = null;
+                updateHeader();
+                radar.invalidate();
+            }
+        });
+        row3.addView(btnAim, btnParams());
+
+        final Button btnCone = miniBtn("视场：±30°", night);
+        btnCone.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                coneDeg = coneDeg == 15 ? 30 : (coneDeg == 30 ? 45 : 15);
+                btnCone.setText("视场：±" + coneDeg + "°");
+                updateHeader();
+                radar.invalidate();
+            }
+        });
+        row3.addView(btnCone, btnParams());
+
+        Button btnLoc = miniBtn("重定位", night);
+        btnLoc.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startLiveLocation();
+                if (hasObs) {
+                    Toast.makeText(SkyActivity.this,
+                            String.format(java.util.Locale.US, "当前观测点 %.4f, %.4f（%s）",
+                                    obsLat, obsLon, locSource), Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(SkyActivity.this, "尚未定位，可先开 GPS 或手动输入坐标",
+                            Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        row3.addView(btnLoc, btnParams());
+
         root.addView(bar);
         setContentView(root);
 
         loadObserver();
         tleSats = TleStore.cachedSats(this);
         startGnss();
+        startLiveLocation();
+        startAttitude();
         tick.run();
         handler.postDelayed(sdrTick, 1500);
         if (!SdrNode.loadEndpoint(this).isEmpty()) handler.postDelayed(sdrTick, 600);
@@ -223,31 +290,128 @@ public class SkyActivity extends Activity {
                 v, getResources().getDisplayMetrics());
     }
 
+    private void setObserver(double lat, double lon, double altKm, boolean live, String src) {
+        if (!TileMapView.isValidGeo(lat, lon)) return;
+        obsLat = lat;
+        obsLon = lon;
+        obsAltKm = altKm;
+        hasObs = true;
+        liveLoc = live;
+        locSource = src;
+        lastLocMs = System.currentTimeMillis();
+    }
+
     private void loadObserver() {
         try {
             if (TrackService.sHasFix && TileMapView.isValidGeo(TrackService.sLat, TrackService.sLon)) {
-                obsLat = TrackService.sLat;
-                obsLon = TrackService.sLon;
-                obsAltKm = TrackService.sAlt / 1000.0;
-                hasObs = true;
+                setObserver(TrackService.sLat, TrackService.sLon, TrackService.sAlt / 1000.0,
+                        true, "记录定位");
             }
         } catch (Throwable ignored) { }
         if (!hasObs) {
             try {
                 lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
                 Location loc = lm == null ? null : lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
-                if (loc == null && lm != null) loc = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
-                if (loc != null && TileMapView.isValidGeo(loc.getLatitude(), loc.getLongitude())) {
-                    obsLat = loc.getLatitude();
-                    obsLon = loc.getLongitude();
-                    obsAltKm = loc.getAltitude() / 1000.0;
-                    hasObs = true;
+                String src = "GPS 缓存";
+                if (loc == null && lm != null) {
+                    loc = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
+                    src = "网络定位";
+                }
+                if (loc != null) {
+                    setObserver(loc.getLatitude(), loc.getLongitude(), loc.getAltitude() / 1000.0,
+                            true, src);
                 }
             } catch (Throwable ignored) { }
         }
         if (!hasObs) {
             askObserverCoords();
         }
+    }
+
+    /** 持续请求本机实时定位，让 TLE 头顶计算始终跟随用户当前经纬度。 */
+    @SuppressWarnings("deprecation")
+    private void startLiveLocation() {
+        try {
+            if (lm == null) lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            if (lm == null) return;
+            if (locCb == null) {
+                locCb = new LocationListener() {
+                    @Override public void onLocationChanged(Location loc) {
+                        if (loc == null) return;
+                        setObserver(loc.getLatitude(), loc.getLongitude(),
+                                loc.hasAltitude() ? loc.getAltitude() / 1000.0 : 0,
+                                true, "GPS 实时");
+                        computeTle();
+                        updateHeader();
+                        radar.invalidate();
+                    }
+                    @Override public void onStatusChanged(String provider, int status, android.os.Bundle extras) { }
+                    @Override public void onProviderEnabled(String provider) { }
+                    @Override public void onProviderDisabled(String provider) { }
+                };
+            }
+            try {
+                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1500L, 2f, locCb);
+            } catch (Throwable ignored) { }
+            try {
+                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5000L, 10f, locCb);
+            } catch (Throwable ignored) { }
+        } catch (SecurityException e) {
+            Toast.makeText(this, "未授权定位权限，头顶卫星将使用手动坐标", Toast.LENGTH_SHORT).show();
+        } catch (Throwable t) {
+            RawLogger.error(this, "SKY_LOC_START", t);
+        }
+    }
+
+    private void stopLiveLocation() {
+        try {
+            if (lm != null && locCb != null) lm.removeUpdates(locCb);
+        } catch (Throwable ignored) { }
+    }
+
+    /** 加速度计 + 磁力计融合，实时求手机指向的方位角与仰角。 */
+    private void startAttitude() {
+        try {
+            sensorMgr = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+            if (sensorMgr == null) return;
+            final Sensor a = sensorMgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+            final Sensor m = sensorMgr.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD);
+            if (a == null || m == null) return;
+            sensorCb = new SensorEventListener() {
+                @Override public void onSensorChanged(SensorEvent e) {
+                    if (e == null || e.values == null || e.values.length < 3) return;
+                    if (e.sensor.getType() == Sensor.TYPE_ACCELEROMETER) {
+                        System.arraycopy(e.values, 0, acc, 0, 3);
+                    } else if (e.sensor.getType() == Sensor.TYPE_MAGNETIC_FIELD) {
+                        System.arraycopy(e.values, 0, mag, 0, 3);
+                    } else return;
+                    try {
+                        if (SensorManager.getRotationMatrix(rot, null, acc, mag)) {
+                            PhoneAttitude.Aim aim = PhoneAttitude.fromRotationMatrix(rot, aimAxis);
+                            if (aim != null) {
+                                phoneAim = aim;
+                                long now = System.currentTimeMillis();
+                                if (now - lastAimDrawMs > 120) {
+                                    lastAimDrawMs = now;
+                                    radar.invalidate();
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) { }
+                }
+                @Override public void onAccuracyChanged(Sensor s, int accuracy) { }
+            };
+            sensorMgr.registerListener(sensorCb, a, SensorManager.SENSOR_DELAY_UI);
+            sensorMgr.registerListener(sensorCb, m, SensorManager.SENSOR_DELAY_UI);
+        } catch (Throwable t) {
+            RawLogger.error(this, "SKY_SENSOR_START", t);
+        }
+    }
+
+    private void stopAttitude() {
+        try {
+            if (sensorMgr != null && sensorCb != null) sensorMgr.unregisterListener(sensorCb);
+        } catch (Throwable ignored) { }
     }
 
     private void askObserverCoords() {
@@ -274,7 +438,8 @@ public class SkyActivity extends Activity {
                             double a = Double.parseDouble(lat.getText().toString().trim());
                             double o = Double.parseDouble(lon.getText().toString().trim());
                             if (TileMapView.isValidGeo(a, o)) {
-                                obsLat = a; obsLon = o; obsAltKm = 0; hasObs = true;
+                                setObserver(a, o, 0, false, "手动坐标");
+                                updateHeader();
                             } else Toast.makeText(SkyActivity.this, "坐标不合法", Toast.LENGTH_SHORT).show();
                         } catch (Throwable t) {
                             Toast.makeText(SkyActivity.this, "请输入数字坐标", Toast.LENGTH_SHORT).show();
@@ -308,12 +473,12 @@ public class SkyActivity extends Activity {
                                 status.getCn0DbHz(i), inUse, SRC_GNSS, 0));
                     }
                     gnssDots = list;
-                    if (TrackService.sHasFix) {
-                        obsLat = TrackService.sLat;
-                        obsLon = TrackService.sLon;
-                        obsAltKm = TrackService.sAlt / 1000.0;
-                        hasObs = true;
-                    }
+                    try {
+                        if (TrackService.sHasFix) {
+                            setObserver(TrackService.sLat, TrackService.sLon,
+                                    TrackService.sAlt / 1000.0, true, "记录定位");
+                        }
+                    } catch (Throwable ignored) { }
                 }
             };
             lm.registerGnssStatusCallback(gnssCb, handler);
@@ -403,8 +568,17 @@ public class SkyActivity extends Activity {
         tvHead.setText("360° 卫星雷达 · 实测 " + g + "（锁定 " + gu + "）· 头顶 " + tleDots.size()
                 + " · SDR " + sdrDots.size() + dop);
         StringBuilder sb = new StringBuilder();
-        if (hasObs) sb.append(String.format(java.util.Locale.US, "观测点 %.3f, %.3f", obsLat, obsLon));
+        if (hasObs) sb.append(String.format(java.util.Locale.US, "观测点 %.4f, %.4f（%s）",
+                obsLat, obsLon, locSource));
         else sb.append("未设定观测点");
+        if (phoneAim != null) {
+            sb.append(String.format(java.util.Locale.US,
+                    "\n手机指向 方位 %.0f° · 仰角 %.0f°（%s，视场 ±%d°）",
+                    phoneAim.az, phoneAim.el,
+                    aimAxis == PhoneAttitude.AXIS_TOP ? "手机顶部" : "屏幕正面", coneDeg));
+        } else {
+            sb.append("\n手机姿态：等待传感器（抬起手机指向天空）");
+        }
         sb.append(" · 绿点=实测锁定 / 青圈=TLE推算 / 绿三角=Web SDR");
         if (!sdrStatus.isEmpty()) sb.append("\n").append(sdrStatus);
         else if (!sdrError.isEmpty()) sb.append("\nWeb SDR：").append(sdrError);
@@ -503,16 +677,44 @@ public class SkyActivity extends Activity {
                 .show();
     }
 
-    private void showOverheadList() {
+    /** 手机抬起（指向仰角 ≥15°）时按手机指向圆锥视场筛选，否则退回全天顶 ≥10°。 */
+    private boolean usingAim() {
+        return phoneAim != null && phoneAim.el >= 15f;
+    }
+
+    private List<Dot> overheadCandidates() {
         computeTle();
-        final List<Dot> list = new ArrayList<>();
-        for (int i = 0; i < tleDots.size(); i++) if (tleDots.get(i).el >= 10) list.add(tleDots.get(i));
+        final boolean useAim = usingAim();
+        final PhoneAttitude.Aim ref = phoneAim;
+        List<Dot> list = new ArrayList<>();
+        for (int i = 0; i < tleDots.size(); i++) {
+            Dot d = tleDots.get(i);
+            if (d.el < 0) continue;
+            if (useAim) {
+                if (PhoneAttitude.inCone(ref, d.az, d.el, coneDeg)) list.add(d);
+            } else if (d.el >= 10f) {
+                list.add(d);
+            }
+        }
         Collections.sort(list, new Comparator<Dot>() {
-            @Override public int compare(Dot a, Dot b) { return Float.compare(b.el, a.el); }
+            @Override public int compare(Dot a, Dot b) {
+                if (useAim && ref != null) {
+                    return Float.compare(
+                            PhoneAttitude.angleBetween(ref.az, ref.el, a.az, a.el),
+                            PhoneAttitude.angleBetween(ref.az, ref.el, b.az, b.el));
+                }
+                return Float.compare(b.el, a.el);
+            }
         });
+        return list;
+    }
+
+    private void showOverheadList() {
+        final List<Dot> list = overheadCandidates();
+        final boolean useAim = usingAim();
         if (list.isEmpty()) {
-            Toast.makeText(this, "暂无 TLE 数据或头顶 10° 以上无卫星；先点「刷新 TLE」",
-                    Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "当前" + (useAim ? "手机指向视场" : "头顶 10° 以上")
+                    + "暂无卫星；可扩大视场或先点「刷新 TLE」", Toast.LENGTH_LONG).show();
             return;
         }
         int max = Math.min(40, list.size());
@@ -522,8 +724,13 @@ public class SkyActivity extends Activity {
         for (int i = 0; i < max; i++) {
             Dot d = list.get(i);
             TextView tv = new TextView(this);
-            tv.setText((i + 1) + ". " + d.label + "\n   方位 " + Math.round(d.az) + "° · 仰角 "
-                    + Math.round(d.el) + "° · 距离 " + Math.round(d.rangeKm) + " km");
+            String line = (i + 1) + ". " + d.label + "\n   方位 " + Math.round(d.az) + "° · 仰角 "
+                    + Math.round(d.el) + "° · 距离 " + Math.round(d.rangeKm) + " km";
+            if (useAim && phoneAim != null) {
+                line += " · 偏离指向 "
+                        + Math.round(PhoneAttitude.angleBetween(phoneAim.az, phoneAim.el, d.az, d.el)) + "°";
+            }
+            tv.setText(line);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
             tv.setTextColor(Color.parseColor("#1B3324"));
             tv.setPadding(0, dp(4), 0, dp(4));
@@ -531,8 +738,12 @@ public class SkyActivity extends Activity {
         }
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
+        String title = useAim && phoneAim != null
+                ? String.format(java.util.Locale.US, "手机指向 ±%d°（方位 %.0f° / 仰角 %.0f°）· %d 颗",
+                        coneDeg, phoneAim.az, phoneAim.el, list.size())
+                : "头顶卫星（仰角 ≥10°）· 共 " + list.size() + " 颗";
         new AlertDialog.Builder(this)
-                .setTitle("头顶卫星（仰角 ≥10°）· 共 " + list.size() + " 颗")
+                .setTitle(title)
                 .setView(sv)
                 .setPositiveButton("关闭", null)
                 .show();
@@ -558,13 +769,15 @@ public class SkyActivity extends Activity {
     @Override protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
         stopGnss();
+        stopLiveLocation();
+        stopAttitude();
         super.onDestroy();
     }
 
     /** 360° 极坐标雷达 Canvas：中心天顶，外圈地平，正北朝上。 */
     private final class RadarView extends View {
         final boolean night;
-        final Paint pLine, pGrid, pText, pGnss, pGnssUsed, pTle, pSdr;
+        final Paint pLine, pGrid, pText, pGnss, pGnssUsed, pTle, pTleHit, pSdr, pAim, pAimCone;
 
         RadarView(Context c, boolean night) {
             super(c);
@@ -593,9 +806,21 @@ public class SkyActivity extends Activity {
             pTle.setStyle(Paint.Style.STROKE);
             pTle.setStrokeWidth(dpF(1.4f));
             pTle.setColor(Color.parseColor("#26C6DA"));
+            pTleHit = new Paint(Paint.ANTI_ALIAS_FLAG);
+            pTleHit.setStyle(Paint.Style.STROKE);
+            pTleHit.setStrokeWidth(dpF(2.4f));
+            pTleHit.setColor(Color.parseColor("#7CFFEE"));
             pSdr = new Paint(Paint.ANTI_ALIAS_FLAG);
             pSdr.setStyle(Paint.Style.FILL);
             pSdr.setColor(Color.parseColor("#B2FF59"));
+            pAim = new Paint(Paint.ANTI_ALIAS_FLAG);
+            pAim.setStyle(Paint.Style.STROKE);
+            pAim.setStrokeWidth(dpF(1.6f));
+            pAim.setColor(Color.parseColor("#FFD54F"));
+            pAimCone = new Paint(Paint.ANTI_ALIAS_FLAG);
+            pAimCone.setStyle(Paint.Style.STROKE);
+            pAimCone.setStrokeWidth(dpF(1f));
+            pAimCone.setColor(Color.parseColor(night ? "#6B5C2E" : "#C7B268"));
         }
 
         @Override protected void onDraw(Canvas c) {
@@ -625,6 +850,19 @@ public class SkyActivity extends Activity {
             c.drawText("60°", cx + R / 3f + dp(10), cy - dp(3), pText);
             c.drawText("30°", cx + R * 2f / 3f + dp(10), cy - dp(3), pText);
 
+            // v1.9.17 手机指向准星 + 视场圈（方位/仰角来自姿态传感器）
+            PhoneAttitude.Aim aim = phoneAim;
+            if (aim != null && aim.el >= 0) {
+                float ar = R * (90f - Math.min(90f, aim.el)) / 90f;
+                double arad = aim.az * Math.PI / 180.0;
+                float ax = cx + (float) (ar * Math.sin(arad));
+                float ay = cy - (float) (ar * Math.cos(arad));
+                c.drawCircle(ax, ay, R * coneDeg / 90f, pAimCone);
+                c.drawLine(ax - dp(9), ay, ax + dp(9), ay, pAim);
+                c.drawLine(ax, ay - dp(9), ax, ay + dp(9), pAim);
+                c.drawCircle(ax, ay, dpF(3.5f), pAim);
+            }
+
             List<Dot> dots = new ArrayList<>();
             if (showGnss) dots.addAll(gnssDots);
             if (showTle) dots.addAll(tleDots);
@@ -637,7 +875,8 @@ public class SkyActivity extends Activity {
                 double rad = d.az * Math.PI / 180.0;
                 d.px = cx + (float) (r * Math.sin(rad));
                 d.py = cy - (float) (r * Math.cos(rad));
-                c.drawCircle(d.px, d.py, dpF(4.5f), pTle);
+                boolean hit = usingAim() && PhoneAttitude.inCone(aim, d.az, d.el, coneDeg);
+                c.drawCircle(d.px, d.py, dpF(4.5f), hit ? pTleHit : pTle);
             }
             for (int i = 0; i < dots.size(); i++) {
                 Dot d = dots.get(i);

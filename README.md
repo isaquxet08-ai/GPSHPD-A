@@ -1,11 +1,11 @@
 # GPSHP Tracker
 
-> 约 297 KB 的 Android 原生轨迹与运动记录器：免费 GNSS 定位、红线实时绘线、跑步 / 跳绳运动模式（配速 / 次数 / 计圈 / 语音 / 目标）、BLE 心率设备、免费街道 / 卫星双底图、全传感器融合、原样日志、GPX / KML / CSV 与活动图导出、新手引导、换机备份 / 恢复、GPX 导入、夜间模式与简单模式。无第三方库、无广告、无联网上传。
+> 约 301 KB 的 Android 原生轨迹与运动记录器：免费 GNSS 定位、红线实时绘线、跑步 / 跳绳运动模式（配速 / 次数 / 计圈 / 语音 / 目标）、BLE 心率设备、免费街道 / 卫星双底图、全传感器融合、原样日志、GPX / KML / CSV 与活动图导出、新手引导、换机备份 / 恢复、GPX 导入、夜间模式与简单模式。无第三方库、无广告、无联网上传。
 
 [![Platform](https://img.shields.io/badge/Android-7.0%20(API%2024)%20%E2%80%93%2016%20(API%2036)-3DDC84?logo=android&logoColor=white)](#)
 [![Language](https://img.shields.io/badge/Language-Java%208-orange)](#)
 [![Dependencies](https://img.shields.io/badge/Dependencies-none-blue)](#)
-[![APK](https://img.shields.io/badge/APK-~297%20KB-lightgrey)](#)
+[![APK](https://img.shields.io/badge/APK-~301%20KB-lightgrey)](#)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
 ## 特性
@@ -40,7 +40,7 @@
 - **记录体验**：暂停 / 继续、低功耗息屏降频、轨迹回放、速度着色、按天自动分段（默认关）、崩溃 / 被杀后恢复未保存轨迹（`recovery.data`）。
 - **快捷入口**：Android 7.0+ 原生快捷设置磁贴与 2×2 桌面小组件，下拉 / 桌面一键开始、暂停、继续记录，显示距离、用时与心率；BETA「Intent 自动化出口」默认关闭，开启后可响应本机 `AUTO_*` 广播。
 - **360° 卫星雷达（BETA，默认关闭）**：中心天顶、外圈地平的 360° 极坐标雷达图，绿点标卫星、点选查看方位 / 仰角 / 信噪比 / 星座 / 斜距；三源叠加——本机 GNSS/NMEA 实测、本地 TLE + SGP4/SDP4 轨道推算（CelesTrak 免费拉取或手动导入 `.tle` 离线使用）、用户自配 Web SDR 前端 API（KiwiSDR `/status` 或自定义 JSON / 文本卫星端点）；只读取节点，不上传本机坐标或轨迹。
-- **极简体积**：58 个 Java 文件 + 极少量资源，无 AndroidX、无第三方库、无地图 / 网络 / 图片SDK，APK 约 297 KB。
+- **极简体积**：58 个 Java 源文件 + 极少量资源，无 AndroidX、无第三方库、无地图 / 网络 / 图片SDK，APK 约 301 KB。
 
 ## 支持范围
 
@@ -206,7 +206,8 @@ src/com/gpshp/tracker/
   Sgp4.java                          TLE 解析、轨道传播、TEME→ECEF→方位仰角
   TleStore.java                      CelesTrak 免费 TLE 拉取（6 小时节流）与本地缓存 / 导入
   SdrNode.java                       Web SDR 前端 API 适配（KiwiSDR /status、JSON、纯文本）
-  SkyActivity.java                   360° 极坐标卫星雷达（绿点 + 卫星信息 + 三源叠加）
+  SkyActivity.java                   360° 极坐标卫星雷达（实时经纬度 + 手机仰角指向 + 三源叠加）
+  PhoneAttitude.java                 手机姿态方位/仰角、球面角距与视场判定
   RecordTileService.java             快捷设置磁贴（一键开始 / 暂停 / 继续）
   RecordWidgetProvider.java          2×2 桌面小组件（状态 / 距离 / 用时 / 心率）
   AutoActionReceiver.java            小组件点击与 BETA 自动化 Intent 出口
@@ -216,7 +217,7 @@ CHANGELOG.md                         版本记录
 
 ## 版本记录
 
-当前版本 **v1.9.16**。完整历史见 [CHANGELOG.md](CHANGELOG.md)，主要包括：原样日志、保存策略重构、Android 7–16 存储与崩溃兼容、全传感器融合、双底图、缩放兜底与全缩放级别补瓦片、活动图导出补图、启动校准与罗盘画 8 字引导、静止防漂移与海拔保护、跑步 / 跳绳运动模式、BLE 心率设备与地图手环黄色距离箭头、罗盘抗抖动、面向普通用户的新手引导 / 后台保活自检 / 记录管理 / 换机备份恢复 / 分享 / GPX 导入 / 夜间模式 / 简单模式 / 低电量与定位异常提示 / 通知栏操作 / 实验性功能（BETA）容器·周围广播·插件系统网关·JSON 声明式插件·调试工具 Activity 可移动窗口·插件列表（JSON 插件逐项启用停用 + 第三方插件授权）·BETA 外置目录（BETA/plugins 插件发现）·JSON 受控插件（type = control，逐项授权 + 内容指纹绑定 + 受控面板）。JSON 插件弹窗改为自定义滚动列表（修复部分 ROM 上只显示说明不显示列表）。通知权限按系统版本统一判定（修复 Android 13 以下误报未授予）。
+当前版本 **v1.9.17**。完整历史见 [CHANGELOG.md](CHANGELOG.md)，主要包括：原样日志、保存策略重构、Android 7–16 存储与崩溃兼容、全传感器融合、双底图、缩放兜底与全缩放级别补瓦片、活动图导出补图、启动校准与罗盘画 8 字引导、静止防漂移与海拔保护、跑步 / 跳绳运动模式、BLE 心率设备与地图手环黄色距离箭头、罗盘抗抖动、面向普通用户的新手引导 / 后台保活自检 / 记录管理 / 换机备份恢复 / 分享 / GPX 导入 / 夜间模式 / 简单模式 / 低电量与定位异常提示 / 通知栏操作 / 实验性功能（BETA）容器·周围广播·插件系统网关·JSON 声明式插件·调试工具 Activity 可移动窗口·插件列表（JSON 插件逐项启用停用 + 第三方插件授权）·BETA 外置目录（BETA/plugins 插件发现）·JSON 受控插件（type = control，逐项授权 + 内容指纹绑定 + 受控面板）。JSON 插件弹窗改为自定义滚动列表（修复部分 ROM 上只显示说明不显示列表）。通知权限按系统版本统一判定（修复 Android 13 以下误报未授予）。
 
 ## 已知限制
 
