@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.gpshp.tracker"
-    android:versionCode="38"
-    android:versionName="1.9.12">
+    android:versionCode="39"
+    android:versionName="1.9.13">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
 
@@ -94,6 +94,18 @@
             android:excludeFromRecents="true"
             android:launchMode="singleTop"
             android:theme="@style/GpshpDebugTheme"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- v1.9.13 轨迹回放：从历史记录启动，Canvas 画轨迹动画逐点回放 -->
+        <activity
+            android:name=".PlaybackActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- v1.9.13 轨迹编辑与加密：修剪起终点、加密保存为 .edata -->
+        <activity
+            android:name=".TrackEditorActivity"
+            android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden" />
 
         <service

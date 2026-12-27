@@ -1,5 +1,16 @@
 # 版本记录
 
+## v1.9.13
+
+- **大版本：一次性交付 6 项新功能**（新增 6 个 Java 文件，共 46 个，APK 约 253 KB）。
+- **① GpshpHostImpl 接入 TrackService（v1.9.11 闭环）**：门面实现读静态快照字段 + 复用 PluginControl.exec + Intent 触发 markWaypoint/setField；TrackService 加 ACTION_MARK/ACTION_FIELD + markWaypoint/setField 方法；GpshpData 加 Waypoint 类 + waypoints/fields 列表 + 序列化；扩展插件详情加「加载执行」按钮 + 命令输入框。
+- **② SAF/MediaStore 读 ext 目录**：ExtLoader 加 `loadBytes(ctx, bytes, id, host)`，写临时文件再 DexClassLoader 加载。
+- **③ 轨迹回放（独立窗口）**：新增 `PlaybackActivity`，Canvas 画轨迹动画，速度 1x/2x/4x/8x；历史记录菜单加「回放」。
+- **④ 轨迹编辑与加密**：新增 `TrackEditorActivity`（修剪起终点 + 加密保存 .edata + 解密打开）+ `TrackCipher`（AES-128-CBC，GPENC1 魔数前缀）。
+- **⑤ 声明式规则引擎**：新增 `RuleEngine` + `RuleParser`；规则文件放 `BETA/plugins/rules/*.json`；TrackService 加 loadRules/evaluateRules/executeRuleAction；Experimental 加 ID_RULES 模块 + isEnabled/setEnabled；BETA 面板加规则引擎区块。
+- **⑥ 轨迹加密存储**：见④，`TrackCipher` 用 Java Cipher，密码 SHA-256 取 16 字节，不引第三方库。
+- 体积：APK 259,013 字节（约 253 KB），versionCode 39 / 1.9.13，46 个 Java 文件。
+
 ## v1.9.12
 
 - **修复 BETA 面板内容过长无法滚动**：v1.9.6 起持续往「实验性功能」底部浮层面板追加内容，面板根 LinearLayout 直接 addView 到 FrameLayout（gravity BOTTOM + WRAP_CONTENT），内容超长时顶部被屏幕裁掉、底部开关摸不到。本次把面板根 LinearLayout 包进 ScrollView，高度限制为屏幕高度 − 140dp（顶部留地图），setFillViewport(true)，隐藏滚动条；`nearbyPanel` 类型从 `LinearLayout` 改为 `ViewGroup` 兼容 ScrollView。

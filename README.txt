@@ -713,3 +713,13 @@ APK 使用本地生成的调试密钥（gpshp-debug.jks）签名，可直接安�
 - 修复：把面板根 LinearLayout 包进 ScrollView；ScrollView 高度限制为屏幕高度 − 140dp（顶部留给地图），gravity BOTTOM 保持底部浮层视觉；setFillViewport(true) 让短内容时也撑满 ScrollView 区域、避免空白；隐藏竖向滚动条保持视觉干净；nearbyPanel 类型从 LinearLayout 改为 ViewGroup（兼容 ScrollView，setVisibility / removeView 等调用不变）。
 - 兼容性：内层已有一个固定 84dp 的 ScrollView（周围设备列表），嵌套滚动场景下内层滚到头后事件传给外层，不影响使用。
 - 体积：APK 242,629 字节（约 237 KB），versionCode 38 / 1.9.12，40 个 Java 文件，原调试签名不变，可覆盖安装。
+
+三十七、v1.9.13（大版本：6 项新功能）
+- 本次一次性交付 6 项新功能，新增 6 个 Java 文件（TrackCipher / RuleEngine / RuleParser / GpshpHostImpl / PlaybackActivity / TrackEditorActivity），改 GpshpData / TrackService / ExtLoader / Experimental / BetaDir / MainActivity / AndroidManifest，共 46 个 Java 文件。
+- ① GpshpHostImpl 接入 TrackService（v1.9.11 闭环）：门面实现读 TrackService 静态快照字段（sRunning/sPaused/sPoints/sDistM/sHr）+ 复用 PluginControl.exec 触发 pause/resume/lap/stop + 通过 Intent（ACTION_MARK/ACTION_FIELD）异步触发 markWaypoint/setField；TrackService 新增 markWaypoint(tag,note)/setField(key,value) 方法写 data.waypoints/data.fields；GpshpData 新增 Waypoint 类 + waypoints/fields 列表 + WAYPOINT/FIELD 序列化行；扩展插件详情弹窗新增「加载执行」按钮，加载后弹命令输入框（help/status/all 等），结果可继续执行或卸载。
+- ② SAF/MediaStore 读 ext 目录：ExtLoader 新增 loadBytes(ctx, bytes, id, host) 方法，接收字节而非 File，内部写到 codeCacheDir/ext/tmp_<id>.dex 临时文件再用 DexClassLoader 加载；原 load 方法改为读 File 字节后委托 loadBytes；SAF/MediaStore 模式下先读字节再调 loadBytes 即可加载（管理 UI 暂仍只支持直接存储模式列文件，加载链路已通）。
+- ③ 轨迹回放（独立窗口）：新增 PlaybackActivity，自定义 Canvas View 画经纬度投影轨迹（已走过蓝色线 + 当前点红色圆 + 未走过灰色虚线），Handler postDelayed 推进，速度 1x/2x/4x/8x 可选；历史记录点击菜单新增「回放轨迹（独立窗口）」。注：地图上的轨迹回放（startReplay/stopReplay，mapView.setReplayFraction）保持不变，两者并存。
+- ④ 轨迹编辑与加密：新增 TrackEditorActivity，支持修剪起点（删前 N 点）/ 修剪终点（删后 N 点）/ 加密保存为 .edata（AES-128-CBC，用户密码）/ 打开加密文件时弹窗输密码解密 / 保存修改覆盖原 .data；TrackCipher 用 Java Cipher（AES/CBC/PKCS5Padding），密码→SHA-256 取前 16 字节作密钥，密文格式 GPENC1|base64(IV+ciphertext)，带魔数前缀便于区分；历史记录点击菜单新增「编辑 / 加密」。
+- ⑤ 声明式规则引擎：新增 RuleEngine（条件→动作评估，支持 distance/speed/heartRate/points/duration 五种 metric + >=/>/<=/</== 五种 op + every/once 触发模式 + 单调递增 metric 周期触发）+ RuleParser（用 MiniJson 解析 JSON 规则文件）；规则文件放 GPSHP/BETA/plugins/rules/*.json；TrackService 新增 loadRules/evaluateRules/executeRuleAction 方法，startTracking 时加载规则 + resetAll，publishPluginSnapshot 后评估（节流 3 秒），触发动作 lap/pause/resume/mark/stop/field；Experimental 新增 ID_RULES 模块 + isEnabled/setEnabled 方法；BETA 面板新增规则引擎区块（开关按钮 + 状态文本 + 目录提示）；BetaDir 新增 listRuleFiles/readRuleFile/rulesDir。
+- ⑥ 轨迹加密存储：见④ TrackCipher + TrackEditorActivity；加密格式 GPENC1|base64(IV+ciphertext)，密码只存本机偏好不联网；密码强度校验 ≥6 位含字母+数字。
+- 体积：APK 259,013 字节（约 253 KB），versionCode 39 / 1.9.13，46 个 Java 文件，原调试签名不变，可覆盖安装。

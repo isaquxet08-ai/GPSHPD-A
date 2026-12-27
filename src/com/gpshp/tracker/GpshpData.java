@@ -6,8 +6,10 @@ import java.io.StringReader;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * GPSHP 自定义 .data 文件格式（UTF-8 文本，v1.0）
@@ -43,6 +45,10 @@ public class GpshpData {
     public final List<TrackPoint> points = new ArrayList<>();
     /** 全传感器原始读数汇总行（每 2 秒一条），与 .data 同文件保存。 */
     public final List<String> sensorRecords = new ArrayList<>();
+    /** v1.9.13 扩展插件 / 规则引擎写入的标记点（不计入距离，只记录位置 + 时间 + 标签）。 */
+    public final List<Waypoint> waypoints = new ArrayList<>();
+    /** v1.9.13 扩展插件 / 规则引擎写入的自定义字段（key-value，导出时附加）。 */
+    public final Map<String, String> fields = new LinkedHashMap<>();
 
     /** v1.2 运动模式设置与统计。 */
     public String workoutType = "FREE";
@@ -67,6 +73,16 @@ public class GpshpData {
         /** v1.3：跳绳圈次数（其它运动为 0）。 */
         public int jumps;
         public String kind = "auto";
+    }
+
+    /** v1.9.13 标记点：扩展插件 markWaypoint 或规则引擎 mark 动作写入。 */
+    public static class Waypoint {
+        public long time;
+        public double lat;
+        public double lon;
+        public double alt;
+        public String tag = "";
+        public String note = "";
     }
 
     public static String nowString() {
@@ -242,6 +258,17 @@ public class GpshpData {
                     .append('|').append(p.cadence).append('\n');
         }
         for (String s : sensorRecords) sb.append(s).append('\n');
+        for (Waypoint w : waypoints) {
+            sb.append("WAYPOINT|").append(w.time)
+                    .append('|').append(String.format(Locale.US, "%.7f", w.lat))
+                    .append('|').append(String.format(Locale.US, "%.7f", w.lon))
+                    .append('|').append(String.format(Locale.US, "%.1f", w.alt))
+                    .append('|').append(esc(w.tag))
+                    .append('|').append(esc(w.note)).append('\n');
+        }
+        for (Map.Entry<String, String> e : fields.entrySet()) {
+            sb.append("FIELD|").append(esc(e.getKey())).append('|').append(esc(e.getValue())).append('\n');
+        }
         for (Lap l : laps) {
             sb.append("LAP|").append(l.index)
                     .append('|').append(l.startMs)
@@ -369,6 +396,25 @@ public class GpshpData {
                         break;
                     case "SENSOR":
                         data.sensorRecords.add(line);
+                        break;
+                    case "WAYPOINT":
+                        if (f.length >= 6) {
+                            try {
+                                Waypoint w = new Waypoint();
+                                w.time = parseLong(f[1]);
+                                w.lat = Double.parseDouble(f[2]);
+                                w.lon = Double.parseDouble(f[3]);
+                                w.alt = f.length > 4 ? Double.parseDouble(f[4]) : 0;
+                                w.tag = unesc(f[5]);
+                                w.note = f.length > 6 ? unesc(f[6]) : "";
+                                data.waypoints.add(w);
+                            } catch (NumberFormatException ignored) { }
+                        }
+                        break;
+                    case "FIELD":
+                        if (f.length >= 3) {
+                            data.fields.put(unesc(f[1]), unesc(f[2]));
+                        }
                         break;
                     case "FOOTER":
                         for (int i = 1; i < f.length; i++) {

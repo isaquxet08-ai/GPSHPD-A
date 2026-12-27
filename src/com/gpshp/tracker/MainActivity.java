@@ -86,6 +86,8 @@ public class MainActivity extends Activity {
     // v1.9.11 额外内容扩展（DEX）：双层批准开关 + 管理入口
     private Button btnExtPlugin, btnExtExec, btnExtManage;
     private TextView tvExtState;
+    private Button btnRulesToggle;
+    private TextView tvRulesState;
     // v1.9.4 插件系统 · JSON 声明式插件（内置「调试工具」默认安装，插件系统关闭时不启用）
     private View debugOverlay;
     private TextView tvDebugOverlayContent;
@@ -1338,7 +1340,7 @@ public class MainActivity extends Activity {
     private void showRecordActions(final TrackStore.Summary e) {
         String content = TrackStore.read(this, e.name);
         String stats = content == null ? "（读取失败）" : PublicSupport.recordStatsLine(GpshpData.parse(content));
-        final String[] actions = {"加载这条记录", "重命名", "删除", "分享摘要"};
+        final String[] actions = {"加载这条记录", "回放轨迹（独立窗口）", "编辑 / 加密", "重命名", "删除", "分享摘要"};
         new AlertDialog.Builder(this)
                 .setTitle(e.name)
                 .setMessage(stats)
@@ -1349,8 +1351,16 @@ public class MainActivity extends Activity {
                             Toast.makeText(MainActivity.this,
                                     "加载完成，可继续记录或导出", Toast.LENGTH_SHORT).show();
                         } else if (which == 1) {
-                            showRenameDialog(e);
+                            // v1.9.13 独立回放窗口
+                            startActivity(new Intent(MainActivity.this, PlaybackActivity.class)
+                                    .putExtra(PlaybackActivity.EXTRA_FILE, e.name));
                         } else if (which == 2) {
+                            // v1.9.13 编辑 / 加密
+                            startActivity(new Intent(MainActivity.this, TrackEditorActivity.class)
+                                    .putExtra(TrackEditorActivity.EXTRA_FILE, e.name));
+                        } else if (which == 3) {
+                            showRenameDialog(e);
+                        } else if (which == 4) {
                             confirmDeleteRecord(e);
                         } else {
                             shareRecordSummary(e.name);
@@ -2522,6 +2532,36 @@ public class MainActivity extends Activity {
         tvExtState.setTextColor(Color.parseColor(night ? "#E0E0E0" : "#424242"));
         box.addView(tvExtState);
 
+        // ---- v1.9.13 实验项：声明式规则引擎 ----
+        Experimental.Module rulesModule = Experimental.find(Experimental.ID_RULES);
+        TextView rulesHeader = new TextView(this);
+        rulesHeader.setText(Experimental.moduleHeader(rulesModule));
+        rulesHeader.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+        rulesHeader.setTypeface(null, Typeface.BOLD);
+        rulesHeader.setTextColor(Color.parseColor(night ? "#FFCC80" : "#8D4E00"));
+        rulesHeader.setPadding(0, dp(6), 0, 0);
+        box.addView(rulesHeader);
+
+        TextView tvRulesIntro = new TextView(this);
+        tvRulesIntro.setText("JSON 声明条件→动作规则（如每公里自动计圈、速度过低暂停）。规则文件放 GPSHP/BETA/plugins/rules/*.json，不加载代码，安全。默认关闭。");
+        tvRulesIntro.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10);
+        tvRulesIntro.setTextColor(Color.parseColor(night ? "#BDBDBD" : "#616161"));
+        box.addView(tvRulesIntro);
+
+        btnRulesToggle = nearbySmallButton("规则引擎：已关闭", night);
+        btnRulesToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btnRulesToggle.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleRules(); }
+        });
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(MATCH_PARENT, dp(38));
+        rlp.setMargins(0, dp(2), 0, dp(2));
+        box.addView(btnRulesToggle, rlp);
+
+        tvRulesState = new TextView(this);
+        tvRulesState.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10);
+        tvRulesState.setTextColor(Color.parseColor(night ? "#E0E0E0" : "#424242"));
+        box.addView(tvRulesState);
+
         box.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
                 v.setPadding(dp(12), dp(8), dp(12), dp(10) + insets.getSystemWindowInsetBottom());
@@ -2835,6 +2875,40 @@ public class MainActivity extends Activity {
 
     // ===================== v1.9.11 额外内容扩展（DEX，BETA，门槛最高） =====================
 
+    // ===================== v1.9.13 声明式规则引擎 =====================
+
+    private void toggleRules() {
+        boolean on = Experimental.isEnabled(this, Experimental.ID_RULES);
+        if (!on && !Experimental.masterEnabled(this)) {
+            Toast.makeText(this, "请先开启实验性功能总开关", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Experimental.setEnabled(this, Experimental.ID_RULES, !on);
+        refreshRulesState();
+        Toast.makeText(this, !on ? "规则引擎已开启（记录中自动评估）" : "规则引擎已关闭",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    private void refreshRulesState() {
+        if (btnRulesToggle == null) return;
+        boolean night = isNightPref();
+        boolean on = Experimental.isEnabled(this, Experimental.ID_RULES);
+        btnRulesToggle.setText(on ? "规则引擎：已开启（点击关闭）" : "规则引擎：已关闭（点击开启）");
+        btnRulesToggle.setTextColor(on ? Color.WHITE : Color.parseColor(night ? "#E0E0E0" : "#424242"));
+        btnRulesToggle.setBackgroundColor(on ? Color.parseColor("#2E7D32")
+                : Color.parseColor(night ? "#2C2C2C" : "#FFFFFF"));
+        if (tvRulesState != null) {
+            if (on) {
+                int n = 0;
+                try { n = BetaDir.listRuleFiles(this).size(); } catch (Throwable ignored) { }
+                tvRulesState.setText("规则目录：" + BetaDir.locationDescription(this)
+                        + "/rules/\n已发现 " + n + " 个规则文件（.json）。记录开始时自动加载。");
+            } else {
+                tvRulesState.setText("规则文件放 GPSHP/BETA/plugins/rules/*.json");
+            }
+        }
+    }
+
     private void refreshExtUi() {
         if (btnExtPlugin == null) return;
         boolean night = isNightPref();
@@ -2866,6 +2940,7 @@ public class MainActivity extends Activity {
                 tvExtState.setText("扩展功能已就绪：可加载 .dex 扩展插件（GPSHP/BETA/plugins/ext/）。");
             }
         }
+        refreshRulesState();
     }
 
     private void toggleExtPlugin() {
@@ -3032,7 +3107,71 @@ public class MainActivity extends Activity {
                         refreshExtUi();
                     }
                 })
+                .setNeutralButton("加载执行", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        if (!granted) {
+                            Toast.makeText(MainActivity.this, "请先授权后再加载执行", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        GpshpHostImpl host = new GpshpHostImpl(MainActivity.this);
+                        ExtLoader.Result r = ExtLoader.load(MainActivity.this, dexFile, host);
+                        if (!r.ok()) {
+                            Toast.makeText(MainActivity.this, "加载失败：" + r.error, Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        Toast.makeText(MainActivity.this, "加载成功，输入命令执行", Toast.LENGTH_SHORT).show();
+                        showExtCommandDialog(r.extension, host, id);
+                    }
+                })
                 .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    /** v1.9.13 扩展插件命令执行弹窗：输入命令 → onCommand → 显示结果，可继续或卸载。 */
+    private void showExtCommandDialog(final IGpshpExtension ext, final GpshpHostImpl host, final String id) {
+        final android.widget.EditText et = new android.widget.EditText(this);
+        et.setHint("输入命令（如 help / status / all）");
+        new AlertDialog.Builder(this)
+                .setTitle("扩展命令 · " + id)
+                .setView(et)
+                .setPositiveButton("执行", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        String line = et.getText().toString().trim();
+                        if (line.isEmpty()) return;
+                        String[] parts = line.split("\\s+", 3);
+                        String cmd = parts[0];
+                        String[] args;
+                        if (parts.length == 3) args = new String[]{parts[1], parts[2]};
+                        else if (parts.length == 2) args = new String[]{parts[1]};
+                        else args = new String[0];
+                        String result;
+                        try { result = ext.onCommand(cmd, args); }
+                        catch (Throwable t) { result = "异常：" + t.getMessage(); }
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("结果")
+                                .setMessage(result == null ? "(null)" : result)
+                                .setPositiveButton("继续", new DialogInterface.OnClickListener() {
+                                    @Override public void onClick(DialogInterface d2, int w2) {
+                                        showExtCommandDialog(ext, host, id);
+                                    }
+                                })
+                                .setNegativeButton("卸载", new DialogInterface.OnClickListener() {
+                                    @Override public void onClick(DialogInterface d2, int w2) {
+                                        try { ext.onUnload(); } catch (Throwable ignored) { }
+                                        host.invalidate();
+                                        Toast.makeText(MainActivity.this, "已卸载 " + id, Toast.LENGTH_SHORT).show();
+                                    }
+                                })
+                                .show();
+                    }
+                })
+                .setNegativeButton("卸载", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        try { ext.onUnload(); } catch (Throwable ignored) { }
+                        host.invalidate();
+                        Toast.makeText(MainActivity.this, "已卸载 " + id, Toast.LENGTH_SHORT).show();
+                    }
+                })
                 .show();
     }
 

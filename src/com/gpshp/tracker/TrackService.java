@@ -59,6 +59,13 @@ public class TrackService extends Service {
     public static final String EXTRA_CONTENT = "content";
     public static final String EXTRA_ERROR = "error";
     public static final String EXTRA_SILENT = "silent";
+    /** v1.9.13 扩展插件 markWaypoint：Intent action + tag/note extra。 */
+    public static final String ACTION_MARK = "com.gpshp.tracker.MARK";
+    public static final String ACTION_FIELD = "com.gpshp.tracker.FIELD";
+    public static final String EXTRA_TAG = "tag";
+    public static final String EXTRA_NOTE = "note";
+    public static final String EXTRA_KEY = "key";
+    public static final String EXTRA_VALUE = "value";
     private static final String PREF = "gpshp_state";
     private static final String CHANNEL_ID = "gpshp_location_channel";
 
@@ -231,6 +238,12 @@ public class TrackService extends Service {
             if (running && !paused) addLap("manual", true);
         } else if (ACTION_HR_RECONNECT.equals(action)) {
             if (running && !paused) startHrClient();
+        } else if (ACTION_MARK.equals(action)) {
+            // v1.9.13 扩展插件 markWaypoint
+            if (running) markWaypoint(intent.getStringExtra(EXTRA_TAG), intent.getStringExtra(EXTRA_NOTE));
+        } else if (ACTION_FIELD.equals(action)) {
+            // v1.9.13 扩展插件 setField
+            if (running) setField(intent.getStringExtra(EXTRA_KEY), intent.getStringExtra(EXTRA_VALUE));
         } else if (ACTION_SENSOR_RESTART.equals(action)) {
             if (running) {
                 sensors.setRateHz(getSharedPreferences(PREF, MODE_PRIVATE)
@@ -255,6 +268,11 @@ public class TrackService extends Service {
         data.points.clear();
         data.sensorRecords.clear();
         data.laps.clear();
+        data.waypoints.clear();
+        data.fields.clear();
+        // v1.9.13 加载声明式规则引擎（如果已开启）
+        loadRules();
+        RuleEngine.resetAll(ruleList);
         loadedPoints.clear();
         boolean loadedOld = false;
         if (loaded != null && loaded.length() > 0) {
@@ -1412,6 +1430,39 @@ public class TrackService extends Service {
         stopSelf();
     }
 
+    // ===================== v1.9.13 扩展插件 markWaypoint / setField =====================
+
+    /**
+     * 往当前轨迹写一个带标签与备注的标记点（不计入距离，只记录位置 + 时间 + 标记）。
+     * 用最后一个轨迹点的位置作为标记位置；无轨迹点（如室内跳绳）时位置填 0。
+     */
+    private void markWaypoint(String tag, String note) {
+        if (!running) return;
+        GpshpData.Waypoint w = new GpshpData.Waypoint();
+        w.time = System.currentTimeMillis();
+        w.tag = tag == null ? "" : tag.trim();
+        w.note = note == null ? "" : note.trim();
+        if (!data.points.isEmpty()) {
+            TrackPoint last = data.points.get(data.points.size() - 1);
+            w.lat = last.lat;
+            w.lon = last.lon;
+            w.alt = last.alt;
+        }
+        data.waypoints.add(w);
+        RawLogger.write(this, "EVENT", "MARK_WAYPOINT|tag=" + w.tag + "|note=" + w.note
+                + "|lat=" + w.lat + "|lon=" + w.lon + "|total=" + data.waypoints.size());
+    }
+
+    /** 写一个自定义字段到当前记录元数据（key-value，导出时附加）。 */
+    private void setField(String key, String value) {
+        if (!running) return;
+        if (!JsonPlugin.isValidId(key)) return;
+        String v = value == null ? "" : value.trim();
+        if (v.length() > 128) v = v.substring(0, 128);
+        data.fields.put(key, v);
+        RawLogger.write(this, "EVENT", "SET_FIELD|key=" + key + "|value=" + v + "|total=" + data.fields.size());
+    }
+
     private void broadcastSaved(String file, String path, String error, boolean silent) {
         Intent b = new Intent(ACTION_SAVED);
         b.putExtra(EXTRA_FILE, file);
@@ -1475,6 +1526,11 @@ public class TrackService extends Service {
     static volatile String sHrState = "", sHrDevice = "";
     static volatile int sHrRssi = 0;
 
+    // v1.9.13 声明式规则引擎：JSON 声明条件→动作，记录中评估触发
+    private final java.util.List<RuleEngine.Rule> ruleList = new java.util.ArrayList<>();
+    private long lastRuleEvalMs = 0;
+    private static final long RULE_EVAL_INTERVAL_MS = 3000L;
+
     /** 刷新插件状态快照（在状态变化与每次位置广播后调用）。 */
     private void publishPluginSnapshot() {
         try {
@@ -1492,6 +1548,80 @@ public class TrackService extends Service {
             sLapCount = lapCounter;
             sJumps = jumpsTotal;
         } catch (Throwable ignored) { }
+        // v1.9.13 规则引擎评估（节流：每 3 秒最多一次）
+        evaluateRules();
+    }
+
+    // ===================== v1.9.13 声明式规则引擎 =====================
+
+    /** 从 GPSHP/BETA/plugins/rules/*.json 加载规则文件。 */
+    private void loadRules() {
+        ruleList.clear();
+        if (!Experimental.isEnabled(this, Experimental.ID_RULES)) return;
+        try {
+            java.util.List<String> files = BetaDir.listRuleFiles(this);
+            for (String name : files) {
+                String json = BetaDir.readRuleFile(this, name);
+                if (json == null) continue;
+                java.util.List<RuleEngine.Rule> parsed = RuleParser.parse(json);
+                ruleList.addAll(parsed);
+            }
+            if (!ruleList.isEmpty()) {
+                RawLogger.write(this, "EVENT", "RULES_LOADED|count=" + ruleList.size());
+            }
+        } catch (Throwable t) {
+            RawLogger.error(this, "RULES_LOAD", t);
+        }
+    }
+
+    /** 评估规则并执行触发的动作。 */
+    private void evaluateRules() {
+        if (ruleList.isEmpty() || !running || paused) return;
+        long now = System.currentTimeMillis();
+        if (now - lastRuleEvalMs < RULE_EVAL_INTERVAL_MS) return;
+        lastRuleEvalMs = now;
+        try {
+            RuleEngine.Status s = new RuleEngine.Status(
+                    running, paused, data.points.size(),
+                    totalDistM,
+                    data.points.isEmpty() ? 0 : data.points.get(data.points.size() - 1).speed,
+                    currentHr, movingMs / 1000L);
+            java.util.List<String> actions = RuleEngine.evaluate(ruleList, s);
+            for (String a : actions) {
+                executeRuleAction(a);
+            }
+        } catch (Throwable t) {
+            RawLogger.error(this, "RULES_EVAL", t);
+        }
+    }
+
+    /** 执行规则触发的动作。 */
+    private void executeRuleAction(String action) {
+        if (action == null || !running) return;
+        switch (action) {
+            case "lap":
+                if (!paused) { addLap("rule", false); RawLogger.write(this, "EVENT", "RULE_FIRE|action=lap"); }
+                break;
+            case "pause":
+                if (!paused) { pauseTracking(); RawLogger.write(this, "EVENT", "RULE_FIRE|action=pause"); }
+                break;
+            case "resume":
+                if (paused) { resumeTracking(); RawLogger.write(this, "EVENT", "RULE_FIRE|action=resume"); }
+                break;
+            case "mark":
+                markWaypoint("rule", "auto mark from rule engine");
+                RawLogger.write(this, "EVENT", "RULE_FIRE|action=mark");
+                break;
+            case "stop":
+                stopTracking(true);
+                RawLogger.write(this, "EVENT", "RULE_FIRE|action=stop");
+                break;
+            case "field":
+                data.fields.put("rule_fired", GpshpData.nowString());
+                RawLogger.write(this, "EVENT", "RULE_FIRE|action=field");
+                break;
+            default: break;
+        }
     }
 
     private void broadcastStatus(String msg) {

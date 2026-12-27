@@ -153,6 +153,36 @@ public final class BetaDir {
         return new File(betaRoot(), PLUGINS);
     }
 
+    /** v1.9.13 规则文件子目录：BETA/plugins/rules/。 */
+    public static final String RULES_SUB = "rules";
+    public static File rulesDir() {
+        return new File(pluginsDir(), RULES_SUB);
+    }
+
+    /** v1.9.13 列出 BETA/plugins/rules/ 下的 .json 规则文件名（仅直接存储模式；SAF/MediaStore 返回空）。 */
+    public static java.util.List<String> listRuleFiles(Context ctx) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (ctx == null || !TrackStore.hasDirectAccess(ctx)) return out;
+        try {
+            File dir = rulesDir();
+            if (!dir.exists()) return out;
+            File[] files = dir.listFiles();
+            if (files == null) return out;
+            for (File f : files) {
+                if (f.isFile() && f.getName().toLowerCase().endsWith(".json")) {
+                    out.add(f.getName());
+                }
+            }
+        } catch (Throwable ignored) { }
+        return out;
+    }
+
+    /** v1.9.13 读取 BETA/plugins/rules/<name> 规则文件内容（三通道）。 */
+    public static String readRuleFile(Context ctx, String name) {
+        if (ctx == null || name == null) return null;
+        return TrackStore.readLog(ctx, PLUGIN_REL + "/" + RULES_SUB, name);
+    }
+
     /** 给界面展示的插件目录位置（纯描述，不触发 I/O）。 */
     public static String locationDescription(Context ctx) {
         if (ctx == null) return "";

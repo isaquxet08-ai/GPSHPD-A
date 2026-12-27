@@ -28,6 +28,8 @@ public final class Experimental {
     public static final String ID_PLUGIN = "plugin";
     /** v1.9.11 额外内容扩展（DEX）：可执行任意代码的扩展插件，需双层批准 + 逐插件授权。 */
     public static final String ID_EXT = "ext";
+    /** v1.9.13 声明式规则引擎：JSON 声明条件→动作规则，不加载代码，安全。 */
+    public static final String ID_RULES = "rules";
 
     /** 容器顶部风险提示。 */
     public static final String WARN_NOTE =
@@ -67,6 +69,10 @@ public final class Experimental {
             // v1.9.11 额外内容扩展（DEX）：可执行任意代码，门槛最高，风险自负。
             new Module(ID_EXT, "额外内容扩展（DEX）",
                     "允许加载 .dex 字节码扩展插件（可执行任意代码，能力远大于 JSON 声明式插件）。需依次开启「可额外扩展插件批准」与「额外内容插件执行命令批准」两层开关，并逐插件授权（绑定 .dex 内容指纹，内容改了自动失效）。默认关闭；扩展插件不受官方可控，存在数据丢失 / 隐私泄露 / 轨迹被篡改等风险，风险由安装者自负。",
+                    false, false),
+            // v1.9.13 声明式规则引擎：JSON 声明条件→动作，不加载代码，安全。
+            new Module(ID_RULES, "声明式规则引擎",
+                    "JSON 声明「条件→动作」规则（如距离每 1000 米自动计圈、速度低于 0.5 m/s 自动暂停）。规则文件放 GPSHP/BETA/plugins/rules/*.json，不加载代码、不执行任意指令，安全。默认关闭；开启后记录中自动评估规则并触发动作（lap/pause/mark 等）。",
                     false, false)
     };
 
@@ -95,6 +101,25 @@ public final class Experimental {
         if (ctx == null) return false;
         SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         return sp.getBoolean(PREF_MASTER, false);
+    }
+
+    /**
+     * v1.9.13 单个模块开关（默认关闭）。
+     * 总开关关闭时所有模块开关都视为关闭。
+     * 偏好键：{@code module_<id>}。
+     */
+    public static boolean isEnabled(Context ctx, String moduleId) {
+        if (ctx == null || moduleId == null) return false;
+        if (!masterEnabled(ctx)) return false;
+        SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        return sp.getBoolean("module_" + moduleId, false);
+    }
+
+    /** 设置单个模块开关。 */
+    public static void setEnabled(Context ctx, String moduleId, boolean on) {
+        if (ctx == null || moduleId == null) return;
+        SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        sp.edit().putBoolean("module_" + moduleId, on).apply();
     }
 
     /** 「更多功能」里总开关的显示文案。 */

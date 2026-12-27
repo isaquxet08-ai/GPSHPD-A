@@ -99,10 +99,10 @@ public final class ExtLoader {
     // ===================== Android 侧：加载 =====================
 
     /**
-     * 加载扩展插件。
+     * 加载扩展插件（从文件）。
      *
      * @param ctx     宿主上下文
-     * @param dexFile .dex 文件
+     * @param dexFile .dex 文件（直接存储模式）
      * @param host    门面（不传 Context）
      * @return 加载结果（含指纹，便于授权流程）
      */
@@ -122,11 +122,31 @@ public final class ExtLoader {
         } catch (IOException e) {
             return new Result(null, e.getMessage(), "");
         }
+        return loadBytes(ctx, bytes, id, host);
+    }
+
+    /**
+     * v1.9.13 从字节加载扩展插件（SAF / MediaStore 模式下读到的 bytes）。
+     * 内部写到 {@code codeCacheDir/ext/tmp_<id>.dex} 临时文件再用 DexClassLoader 加载。
+     *
+     * @param ctx    宿主上下文
+     * @param bytes  .dex 字节（已校验魔数与大小）
+     * @param id     插件 id（从文件名提取或调用方指定）
+     * @param host   门面
+     * @return 加载结果
+     */
+    public static Result loadBytes(Context ctx, byte[] bytes, String id, GpshpHost host) {
+        if (ctx == null) return fail("上下文为空");
+        if (!ExtApproval.isSystemReady(ctx)) return fail("扩展功能未启用（需 5 层开关全开）");
+        if (bytes == null || bytes.length == 0) return fail("字节为空");
+        if (id == null || !JsonPlugin.isValidId(id)) return fail("id 非法");
+        if (!hasDexMagic(bytes)) return new Result(null, "不是有效的 .dex 文件（魔数不匹配）", "");
+        if (bytes.length > MAX_DEX_BYTES) {
+            return new Result(null, "文件过大（上限 " + (MAX_DEX_BYTES / 1024) + " KB）", "");
+        }
         String sha = ExtGrant.fingerprint(bytes);
         if (sha.isEmpty()) return new Result(null, "指纹计算失败", "");
-
         if (!ExtGrant.isGranted(ctx, id, sha)) {
-            // 未授权或指纹已变：返回指纹供授权流程使用
             return new Result(null, "未授权或 .dex 内容已变（需重新授权）", sha);
         }
 
@@ -135,12 +155,22 @@ public final class ExtLoader {
             return new Result(null, "无法创建优化目录", sha);
         }
 
+        // 写临时文件供 DexClassLoader 加载（DexClassLoader 需要 File 路径）
+        File tmp = new File(optDir, "tmp_" + id + ".dex");
+        try {
+            java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp, false);
+            try { fos.write(bytes); fos.flush(); }
+            finally { fos.close(); }
+        } catch (IOException e) {
+            return new Result(null, "无法写入临时文件：" + e.getMessage(), sha);
+        }
+
         DexClassLoader loader = null;
         Class<?> implClass = null;
         try {
-            loader = new DexClassLoader(dexFile.getAbsolutePath(),
+            loader = new DexClassLoader(tmp.getAbsolutePath(),
                     optDir.getAbsolutePath(), null, ctx.getClassLoader());
-            implClass = scanForExtension(loader, dexFile);
+            implClass = scanForExtension(loader, tmp);
         } catch (Throwable t) {
             return new Result(null, "加载异常：" + safeMsg(t), sha);
         }
